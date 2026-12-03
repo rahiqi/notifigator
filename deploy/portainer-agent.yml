@@ -1,0 +1,49 @@
+# Remote Agent Stack (Deploy on your Foreign VPS in Portainer — No Open Ports / No Traefik Required):
+# Connects outbound over WSS to your Home Server Master Hub.
+#
+# Required Portainer Environment Variables:
+#   HUB_WS_URL=wss://notif.yourdomain.com/ws/node
+#   CLUSTER_SECRET=same-secret-as-home-server
+#   COMPOSE_PROFILES=browser,ai
+
+services:
+  notifigator-node:
+    image: ${NOTIFIGATOR_IMAGE:-ghcr.io/rahiqi/notifigator-node:latest}
+    container_name: notifigator-agent
+    restart: unless-stopped
+    environment:
+      NODE_ID: "${NODE_ID:-foreign-vps}"
+      NODE_ROLES: "agent"
+      HUB_WS_URL: "${HUB_WS_URL}"
+      CLUSTER_SECRET: "${CLUSTER_SECRET}"
+      ENABLED_CONNECTORS: "${ENABLED_CONNECTORS:-telegram,gmail,x}"
+      DATA_DIR: "/data"
+      GMAIL_USER: "${GMAIL_USER:-}"
+      GMAIL_APP_PASSWORD: "${GMAIL_APP_PASSWORD:-}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      PINCHTAB_URL: "${PINCHTAB_URL:-http://pinchtab:9867}"
+      OBSCURA_URL: "${OBSCURA_URL:-http://obscura:9222}"
+    volumes:
+      - notifigator_agent_data:/data
+
+  pinchtab:
+    image: pinchtab/pinchtab:latest
+    container_name: notifigator-pinchtab
+    profiles: ["browser"]
+    restart: unless-stopped
+    shm_size: "512mb"
+    environment:
+      BRIDGE_PORT: "9867"
+      BRIDGE_HEADLESS: "true"
+    volumes:
+      - pinchtab_data:/data
+
+  obscura:
+    image: h4ckf0r0day/obscura:latest
+    container_name: notifigator-obscura
+    profiles: ["ai"]
+    restart: unless-stopped
+
+volumes:
+  notifigator_agent_data:
+  pinchtab_data:

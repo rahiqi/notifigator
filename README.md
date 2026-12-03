@@ -6,7 +6,7 @@ Unified, **Zero-"Seen"** notification & quick-action hub built in pure **Rust** 
 
 - **Single Unified Server Image (`notifigator-node`):** Every server runs the exact same binary, configured via `NODE_ROLES`:
   - `NODE_ROLES=hub,agent` — Master Hub + local opt-in connectors.
-  - `NODE_ROLES=agent` — Outbound-only collector node (zero port-forwarding required behind NAT/CGNAT) with a durable SQLite **store-and-forward** outbox.
+  - `NODE_ROLES=agent` — Outbound-only collector node (zero port-forwarding required) with a durable SQLite **store-and-forward** outbox.
   - `NODE_ROLES=hub` — Pure Master Hub.
 - **Zero-"Seen" Guarantees:**
   - **Gmail:** RFC 3501 `EXAMINE INBOX` (read-only) + `BODY.PEEK[...]` + `IDLE` push.
@@ -17,44 +17,43 @@ Unified, **Zero-"Seen"** notification & quick-action hub built in pure **Rust** 
 
 ---
 
-## Quick Start (Portainer / Docker)
+## Portainer Deployment Guide
 
-Deploy [`deploy/portainer-stack.yml`](./deploy/portainer-stack.yml) in Portainer:
+### 1. Home Server (2 Stacks: Traefik + Master Hub/Domestic Agent)
 
-### 1. Foreign VPS (Master Hub + Global Apps)
+1. Point a DNS `A` record (e.g., `notif.yourdomain.com`) to your Home Server IP and forward ports `80` and `443`.
+2. **Deploy Stack 1 — [`deploy/traefik.yml`](./deploy/traefik.yml):**
+   ```env
+   ACME_EMAIL=you@yourdomain.com
+   ```
+3. **Deploy Stack 2 — [`deploy/portainer-stack.yml`](./deploy/portainer-stack.yml):**
+   ```env
+   NOTIF_DOMAIN=notif.yourdomain.com
+   CLUSTER_SECRET=your-strong-secret
+   ENABLED_CONNECTORS=eitaa,bale
+   COMPOSE_PROFILES=browser
+   ```
+
+### 2. Foreign VPS (1 Stack: Outbound Global Agent)
+
+Deploy [`deploy/portainer-agent.yml`](./deploy/portainer-agent.yml) (no open ports or Traefik needed):
 ```env
 NODE_ID=foreign-vps
-NODE_ROLES=hub,agent
+HUB_WS_URL=wss://notif.yourdomain.com/ws/node
 CLUSTER_SECRET=your-strong-secret
 ENABLED_CONNECTORS=telegram,gmail,x
 COMPOSE_PROFILES=browser,ai
 ```
 
-### 2. Home Server in Iran (Domestic Agent — Outbound WSS Only)
-```env
-NODE_ID=iran-home
-NODE_ROLES=agent
-HUB_WS_URL=wss://hub.yourdomain.com/ws/node
-CLUSTER_SECRET=your-strong-secret
-ENABLED_CONNECTORS=eitaa,bale
-COMPOSE_PROFILES=browser
-```
-
-*(Tip: Set `ENABLED_CONNECTORS=demo` on first boot to seed realistic Persian & English sample notifications across Eitaa, Bale, Telegram, WhatsApp, X, Gmail, and SMS!)*
+*(Tip: Add `demo` to `ENABLED_CONNECTORS` on first boot if you want sample Persian & English notifications seeded immediately).*
 
 ---
 
 ## Building Tauri v2 Desktop & Android Clients
 
+Pre-built Windows (`x64` `.msi` / `-setup.exe` / portable `.exe`) and signed Android (`.apk`) releases are built automatically via [`.github/workflows/release-clients.yml`](./.github/workflows/release-clients.yml).
+
+To build locally:
 1. Install [Rust (`rustup`)](https://rustup.rs) + `rustup target add wasm32-unknown-unknown` + `cargo install trunk tauri-cli`.
-2. **Desktop (Windows / macOS / Linux):**
-   ```bash
-   cd apps/client/src-tauri
-   cargo tauri dev
-   ```
-3. **Android (`.apk` with background `NotificationListenerService`):**
-   ```bash
-   cd apps/client/src-tauri
-   cargo tauri android init
-   cargo tauri android dev
-   ```
+2. **Desktop:** `cd apps/client/src-tauri && cargo tauri dev`
+3. **Android:** `cd apps/client/src-tauri && cargo tauri android init && cargo tauri android dev`
