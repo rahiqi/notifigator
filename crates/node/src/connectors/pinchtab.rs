@@ -59,34 +59,44 @@ const ZERO_SEEN_INTERCEPTOR_JS: &str = r#"
 })()
 "#;
 
-/// Inspects login state across Eitaa Web (Telegram WebK fork), Bale Web, and X,
-/// while draining any newly intercepted notifications.
+/// Auto-dismisses Bale's initial splash screen ("Got it" + "Login" buttons when no inputs exist yet),
+/// inspects login stage across Eitaa Web, Bale Web, and X, and drains intercepted notifications.
 const DRAIN_AND_CHECK_AUTH_JS: &str = r#"
 (() => {
   const q = window.__notifigatorQueue || [];
   const items = q.splice(0, q.length);
 
-  const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
-  const hasQrCanvas = !!document.querySelector('canvas, .qr-canvas, .auth-image qr-code, svg[class*="qr"]');
+  // Auto-advance Bale Web welcome splash ("Got it" + "Login") so the Phone input is immediately ready
   const visibleInputs = Array.from(document.querySelectorAll('input:not([type="hidden"]), [contenteditable="true"]'))
     .filter(el => {
       const r = el.getBoundingClientRect();
       return r.width > 20 && r.height > 12;
     });
 
+  if (visibleInputs.length === 0) {
+    const buttons = Array.from(document.querySelectorAll('button'));
+    const gotIt = buttons.find(b => /^got it$|^متوجه شدم$/i.test((b.innerText || '').trim()));
+    if (gotIt) gotIt.click();
+    const loginSplash = buttons.find(b => /^login$|^ورود$/i.test((b.innerText || '').trim()));
+    if (loginSplash) loginSplash.click();
+  }
+
+  const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+  const hasQrCanvas = !!document.querySelector('canvas, .qr-canvas, .auth-image, svg[class*="qr"]');
+
   // Detect logged-in workspace (chat list / sidebar present)
   const hasChatList = !!(
     document.querySelector('#folders-container, #column-left, .chatlist, [class*="ChatList"], [class*="chat-list"], [data-testid="AppTabBar_Notifications_Link"]')
   );
 
-  const looksLikeOtp = /کد تایید|کد فعال|verification code|enter.*code|کد ارسال/i.test(bodyText);
-  const looksLikePhone = /شماره تلفن|شماره موبایل|phone number|ورود با شماره|sign in/i.test(bodyText);
+  const looksLikeOtp = /کد تایید|کد فعال|verification code|enter.*code|کد ارسال|کد پیامک/i.test(bodyText);
+  const looksLikePhone = /شماره تلفن|شماره موبایل|mobile number|phone number|ورود با شماره|sign in|submit and continue/i.test(bodyText);
 
   let stage = 'authenticated';
   if (!hasChatList) {
     if (looksLikeOtp) {
       stage = 'otp';
-    } else if (looksLikePhone || hasQrCanvas || visibleInputs.length <= 2) {
+    } else if (looksLikePhone || hasQrCanvas || visibleInputs.length <= 3) {
       stage = 'phone_or_qr';
     }
   }
@@ -98,7 +108,7 @@ const DRAIN_AND_CHECK_AUTH_JS: &str = r#"
 const CLICK_PHONE_LOGIN_BTN_JS: &str = r#"
 (() => {
   const candidates = Array.from(document.querySelectorAll('button, a, div[role="button"], span'));
-  const target = candidates.find(el => /شماره تلفن|شماره همراه|phone number|log in by phone/i.test(el.textContent || ''));
+  const target = candidates.find(el => /شماره تلفن|شماره همراه|phone number|log in by phone|^login$|^ورود$/i.test((el.textContent || '').trim()));
   if (target) {
     target.click();
     return true;
@@ -166,8 +176,7 @@ pub async fn run_pinchtab_connector(
                         tab_id = %tab_id,
                         "Attached to persistent PinchTab tab"
                     );
-                    // Give SPA 2s on initial open before first evaluation
-                    sleep(Duration::from_secs(2)).await;
+                    sleep(Duration::from_secs(3)).await;
                     let _ = eval_js(&http, &base, token.as_deref(), &tab_id, ZERO_SEEN_INTERCEPTOR_JS).await;
                     active_tab_id = Some(tab_id);
                 }
@@ -175,11 +184,11 @@ pub async fn run_pinchtab_connector(
                     warn!(platform = %platform.display_name(), error = %err, "PinchTab not ready");
                     ctx.set_auth_state(ConnectorAuthState::Error {
                         message: format!(
-                            "Cannot reach PinchTab sidecar ({base}): {err}. Ensure COMPOSE_PROFILES=browser is set in Portainer."
+                            "Waiting for PinchTab browser at {base} ({err}). Ensure COMPOSE_PROFILES=browser is enabled."
                         ),
                     })
                     .await;
-                    sleep(Duration::from_secs(8)).await;
+                    sleep(Duration::from_secs(6)).await;
                     continue;
                 }
             }
@@ -189,12 +198,12 @@ pub async fn run_pinchtab_connector(
             continue;
         };
 
-        // Handle any interactive command submitted by the user in Nodes & Auth
+        // Process user actions from Nodes & Auth panel
         while let Some(cmd) = ctx.try_recv_auth_submission().await {
             let trimmed = cmd.trim();
             if trimmed == "__SWITCH_TO_PHONE__" {
                 let _ = eval_js(&http, &base, token.as_deref(), tab_id, CLICK_PHONE_LOGIN_BTN_JS).await;
-                sleep(Duration::from_millis(1200)).await;
+                sleep(Duration::from_millis(1500)).await;
                 cached_screenshot = fetch_screenshot_data_url(&http, &base, token.as_deref(), tab_id).await.ok();
                 last_qr_capture_ms = now_ms();
             } else if trimmed == "__REFRESH_SCREEN__" {
@@ -202,7 +211,7 @@ pub async fn run_pinchtab_connector(
                 last_qr_capture_ms = now_ms();
             } else if !trimmed.is_empty() {
                 let _ = fill_login_input_and_submit(&http, &base, token.as_deref(), tab_id, trimmed).await;
-                sleep(Duration::from_millis(1800)).await;
+                sleep(Duration::from_millis(2000)).await;
                 cached_screenshot = fetch_screenshot_data_url(&http, &base, token.as_deref(), tab_id).await.ok();
                 last_qr_capture_ms = now_ms();
             }
@@ -211,11 +220,10 @@ pub async fn run_pinchtab_connector(
         let _ = eval_js(&http, &base, token.as_deref(), tab_id, ZERO_SEEN_INTERCEPTOR_JS).await;
         match eval_js(&http, &base, token.as_deref(), tab_id, DRAIN_AND_CHECK_AUTH_JS).await {
             Ok(raw_json) => {
-                let parsed = serde_json::from_str::<DrainedPayload>(&raw_json).ok();
-                if let Some(drained) = parsed {
+                if let Ok(drained) = serde_json::from_str::<DrainedPayload>(&raw_json) {
                     match drained.stage.as_str() {
                         "phone_or_qr" => {
-                            if now_ms() - last_qr_capture_ms > 12_000 || cached_screenshot.is_none() {
+                            if now_ms() - last_qr_capture_ms > 10_000 || cached_screenshot.is_none() {
                                 cached_screenshot =
                                     fetch_screenshot_data_url(&http, &base, token.as_deref(), tab_id)
                                         .await
@@ -225,7 +233,7 @@ pub async fn run_pinchtab_connector(
                             ctx.set_auth_state(ConnectorAuthState::AwaitingInput {
                                 prompt_kind: AuthPromptKind::PhoneNumber,
                                 instructions: format!(
-                                    "{} is waiting for login: either scan the QR preview below, or click 'Switch to Phone Login' and submit your phone number (e.g. +98912...):",
+                                    "{} login: enter your phone number (e.g. +989123456789) and click Submit, or scan the QR preview if shown:",
                                     platform.display_name()
                                 ),
                                 qr_data_url: cached_screenshot.clone(),
@@ -233,7 +241,7 @@ pub async fn run_pinchtab_connector(
                             .await;
                         }
                         "otp" => {
-                            if now_ms() - last_qr_capture_ms > 12_000 {
+                            if now_ms() - last_qr_capture_ms > 10_000 {
                                 cached_screenshot =
                                     fetch_screenshot_data_url(&http, &base, token.as_deref(), tab_id)
                                         .await
@@ -243,7 +251,7 @@ pub async fn run_pinchtab_connector(
                             ctx.set_auth_state(ConnectorAuthState::AwaitingInput {
                                 prompt_kind: AuthPromptKind::OtpCode,
                                 instructions: format!(
-                                    "Enter the SMS / App verification code sent to you by {}:",
+                                    "Enter the verification code (OTP) sent to your {} app or SMS:",
                                     platform.display_name()
                                 ),
                                 qr_data_url: cached_screenshot.clone(),
@@ -310,17 +318,10 @@ pub async fn run_pinchtab_connector(
                 warn!(
                     platform = %platform.display_name(),
                     error = %err,
-                    "PinchTab evaluate error; re-checking tab"
+                    "PinchTab evaluate error; re-attaching tab"
                 );
-                if err.contains("403") {
-                    ctx.set_auth_state(ConnectorAuthState::Error {
-                        message: "PinchTab returned 403 Forbidden on /evaluate — ensure security.allowEvaluate=true is enabled on pinchtab.".into(),
-                    })
-                    .await;
-                } else {
-                    active_tab_id = None;
-                }
-                sleep(Duration::from_secs(5)).await;
+                active_tab_id = None;
+                sleep(Duration::from_secs(4)).await;
                 continue;
             }
         }
@@ -347,11 +348,16 @@ async fn ensure_pinchtab_tab(
         if resp.status().is_success() {
             if let Ok(v) = resp.json::<serde_json::Value>().await {
                 let list = v
-                    .as_array()
+                    .get("tabs")
+                    .and_then(|t| t.as_array())
                     .cloned()
-                    .or_else(|| v.get("tabs").and_then(|t| t.as_array()).cloned())
+                    .or_else(|| v.as_array().cloned())
                     .unwrap_or_default();
-                let host_hint = target_url.trim_start_matches("https://").split('/').next().unwrap_or(target_url);
+                let host_hint = target_url
+                    .trim_start_matches("https://")
+                    .split('/')
+                    .next()
+                    .unwrap_or(target_url);
                 for tab in list {
                     let u = tab.get("url").and_then(|x| x.as_str()).unwrap_or("");
                     if u.contains(host_hint) {
@@ -368,28 +374,10 @@ async fn ensure_pinchtab_tab(
         }
     }
 
-    // 2. Open new tab via POST /tabs, falling back to POST /navigate
-    let create_resp = with_auth(
-        http.post(format!("{base}/tabs")).json(&json!({ "url": target_url })),
-        token,
-    )
-    .send()
-    .await
-    .map_err(|e| e.to_string())?;
-
-    if create_resp.status().is_success() {
-        let v: serde_json::Value = create_resp.json().await.map_err(|e| e.to_string())?;
-        if let Some(id) = v
-            .get("tabId")
-            .or_else(|| v.get("id"))
-            .and_then(|x| x.as_str())
-        {
-            return Ok(id.to_string());
-        }
-    }
-
+    // 2. Open dedicated new tab via verified PinchTab `POST /navigate` (`newTab: true`)
     let nav_resp = with_auth(
-        http.post(format!("{base}/navigate")).json(&json!({ "url": target_url })),
+        http.post(format!("{base}/navigate"))
+            .json(&json!({ "url": target_url, "newTab": true })),
         token,
     )
     .send()
@@ -397,14 +385,16 @@ async fn ensure_pinchtab_tab(
     .map_err(|e| e.to_string())?;
 
     if !nav_resp.status().is_success() {
-        return Err(format!("HTTP {}", nav_resp.status()));
+        let status = nav_resp.status();
+        let body = nav_resp.text().await.unwrap_or_default();
+        return Err(format!("navigate HTTP {status}: {body}"));
     }
     let v: serde_json::Value = nav_resp.json().await.map_err(|e| e.to_string())?;
     v.get("tabId")
         .or_else(|| v.get("id"))
         .and_then(|id| id.as_str())
         .map(String::from)
-        .ok_or_else(|| "Missing tabId in PinchTab response".into())
+        .ok_or_else(|| "Missing tabId in PinchTab /navigate response".into())
 }
 
 async fn eval_js(
@@ -442,16 +432,20 @@ async fn eval_js(
     }
 }
 
+/// Captures tab screenshot via verified PinchTab `GET /screenshot?tabId=...&raw=false&scale=0.75`
 async fn fetch_screenshot_data_url(
     http: &Client,
     base: &str,
     token: Option<&str>,
     tab_id: &str,
 ) -> Result<String, String> {
-    let resp = with_auth(http.get(format!("{base}/tabs/{tab_id}/screenshot")), token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = with_auth(
+        http.get(format!("{base}/screenshot?tabId={tab_id}&raw=false&scale=0.75")),
+        token,
+    )
+    .send()
+    .await
+    .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("screenshot HTTP {}", resp.status()));
     }
@@ -464,20 +458,27 @@ async fn fetch_screenshot_data_url(
         .to_ascii_lowercase();
 
     if content_type.contains("image/") {
+        let mime = if content_type.contains("png") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        return Ok(format!("data:image/png;base64,{b64}"));
+        return Ok(format!("data:{mime};base64,{b64}"));
     }
 
     let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let b64 = v
-        .get("data")
+        .get("base64")
+        .or_else(|| v.get("data"))
         .or_else(|| v.get("screenshot"))
-        .or_else(|| v.get("base64"))
         .and_then(|d| d.as_str())
-        .ok_or_else(|| "No screenshot field".to_string())?;
+        .ok_or_else(|| "No base64 screenshot field".to_string())?;
     if b64.starts_with("data:image") {
         Ok(b64.to_string())
+    } else if b64.starts_with("/9j/") {
+        Ok(format!("data:image/jpeg;base64,{b64}"))
     } else {
         Ok(format!("data:image/png;base64,{b64}"))
     }
@@ -493,18 +494,56 @@ async fn fill_login_input_and_submit(
     let escaped = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
     let js = format!(
         r#"(() => {{
-            const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]), [contenteditable="true"]'))
-              .filter(el => {{ const r = el.getBoundingClientRect(); return r.width > 20 && r.height > 12; }});
-            // Prefer empty or phone/code input (skip country-code prefix box if 2 inputs exist)
+            let rawVal = {escaped}.trim();
+            // Bale Web explicitly uses id="Mobile number" alongside id="Country" ("Iran") and expects 10 digits ("9123456789")
+            const baleMobile = document.getElementById('Mobile number');
+            if (baleMobile) {{
+              let normalized = rawVal.replace(/\s+/g, '');
+              if (normalized.startsWith('+98')) normalized = normalized.slice(3);
+              else if (normalized.startsWith('0098')) normalized = normalized.slice(4);
+              else if (normalized.startsWith('09') && normalized.length === 11) normalized = normalized.slice(1);
+
+              baleMobile.focus();
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+              if (setter) setter.call(baleMobile, normalized);
+              else baleMobile.value = normalized;
+              baleMobile.dispatchEvent(new Event('input', {{ bubbles: true }}));
+              baleMobile.dispatchEvent(new Event('change', {{ bubbles: true }}));
+
+              const submitBtn = Array.from(document.querySelectorAll('button'))
+                .find(b => /submit|continue|ادامه|تایید|ورود/i.test(b.innerText || ''));
+              if (submitBtn) setTimeout(() => submitBtn.click(), 200);
+              return true;
+            }}
+
+            // Generic / Eitaa Web (Telegram WebK) & OTP inputs (may be multi-box OTP or single input/contenteditable)
+            const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not(#Country), [contenteditable="true"]'))
+              .filter(el => {{ const r = el.getBoundingClientRect(); return r.width > 16 && r.height > 12; }});
+
+            // Handle multi-digit split OTP boxes (e.g. 5 or 6 separate 1-char inputs on Bale OTP screen)
+            if (inputs.length >= 4 && inputs.every(i => i.maxLength === 1) && /^\d+$/.test(rawVal)) {{
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+              rawVal.split('').forEach((ch, idx) => {{
+                const box = inputs[idx];
+                if (!box) return;
+                box.focus();
+                if (setter) setter.call(box, ch);
+                else box.value = ch;
+                box.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                box.dispatchEvent(new Event('change', {{ bubbles: true }}));
+              }});
+              return true;
+            }}
+
             const el = inputs.length > 1 ? inputs[inputs.length - 1] : inputs[0];
             if (!el) return false;
             el.focus();
             if (el.isContentEditable) {{
-              el.textContent = {escaped};
+              el.textContent = rawVal;
             }} else {{
               const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-              if (setter) setter.call(el, {escaped});
-              else el.value = {escaped};
+              if (setter) setter.call(el, rawVal);
+              else el.value = rawVal;
             }}
             el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
@@ -512,7 +551,7 @@ async fn fill_login_input_and_submit(
 
             const btn = Array.from(document.querySelectorAll('button, .btn-primary'))
               .find(b => /ادامه|تایید|ورود|بعدی|next|continue|submit|sign in/i.test(b.textContent || ''));
-            if (btn) setTimeout(() => btn.click(), 150);
+            if (btn) setTimeout(() => btn.click(), 200);
             return true;
         }})()"#
     );
