@@ -1,0 +1,50 @@
+services:
+  notifigator-node:
+    image: ${NOTIFIGATOR_IMAGE:-ghcr.io/rahiqi/notifigator-node:latest}
+    container_name: notifigator-node
+    restart: unless-stopped
+    ports:
+      # Expose on the Master Hub node (on pure outbound Agent nodes, bind only to 127.0.0.1 or omit)
+      - "${HUB_PORT:-8080}:8080"
+    environment:
+      NODE_ID: "${NODE_ID:-local-node}"
+      NODE_ROLES: "${NODE_ROLES:-hub,agent}"
+      BIND_ADDR: "0.0.0.0:8080"
+      HUB_WS_URL: "${HUB_WS_URL:-ws://127.0.0.1:8080/ws/node}"
+      CLUSTER_SECRET: "${CLUSTER_SECRET:-change-me-strong-secret}"
+      ENABLED_CONNECTORS: "${ENABLED_CONNECTORS:-demo}"
+      DATA_DIR: "/data"
+      STATIC_UI_DIR: "/app/ui"
+      GMAIL_USER: "${GMAIL_USER:-}"
+      GMAIL_APP_PASSWORD: "${GMAIL_APP_PASSWORD:-}"
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      PINCHTAB_URL: "${PINCHTAB_URL:-http://pinchtab:9867}"
+      OBSCURA_URL: "${OBSCURA_URL:-http://obscura:9222}"
+    volumes:
+      - notifigator_data:/data
+
+  # Sidecar 1: PinchTab (Persistent IndexedDB/WebWorker browser for Eitaa, Bale, X)
+  # Enabled automatically when Portainer env var COMPOSE_PROFILES includes `browser`
+  pinchtab:
+    image: pinchtab/pinchtab:latest
+    container_name: notifigator-pinchtab
+    profiles: ["browser"]
+    restart: unless-stopped
+    shm_size: "512mb"
+    environment:
+      BRIDGE_PORT: "9867"
+      BRIDGE_HEADLESS: "true"
+    volumes:
+      - pinchtab_data:/data
+
+  # Sidecar 2: Obscura (~57MB distroless Rust headless engine for fast Markdown URL unfurling)
+  # Enabled automatically when Portainer env var COMPOSE_PROFILES includes `ai`
+  obscura:
+    image: h4ckf0r0day/obscura:latest
+    container_name: notifigator-obscura
+    profiles: ["ai"]
+    restart: unless-stopped
+
+volumes:
+  notifigator_data:
+  pinchtab_data:

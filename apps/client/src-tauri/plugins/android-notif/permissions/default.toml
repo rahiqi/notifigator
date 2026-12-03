@@ -1,0 +1,11 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "Default permissions for Android Notification Listener plugin"
+permissions = [
+    "allow-check-permission",
+    "allow-request-permission",
+    "allow-configure-background-sync",
+    "allow-open-original-notification",
+    "allow-reply-to-notification",
+]

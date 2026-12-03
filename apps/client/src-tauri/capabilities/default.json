@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for Notifigator Desktop & Mobile",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "android-notif:default"
+  ]
+}
