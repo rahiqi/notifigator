@@ -317,8 +317,9 @@ async fn handle_client_ws(socket: WebSocket, state: HubState) {
                     let _ = direct_tx.send(HubToClientMessage::ActionResult {
                         action_id: Uuid::nil(),
                         success: false,
-                        message: "Authentication failed: invalid cluster secret".into(),
+                        message: "Authentication failed: Cluster Secret does not match server CLUSTER_SECRET. Update it in the Connection tab.".into(),
                     });
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     break;
                 }
                 authenticated = true;

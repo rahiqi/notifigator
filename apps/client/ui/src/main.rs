@@ -246,6 +246,10 @@ fn App() -> impl IntoView {
                 HubToClientMessage::ActionResult {
                     success, message, ..
                 } => {
+                    if !success && message.contains("Authentication failed") {
+                        set_connected.set(false);
+                        set_active_tab.set(ViewTab::Settings);
+                    }
                     set_toast.set(Some((success, message)));
                 }
             }
@@ -490,7 +494,16 @@ fn App() -> impl IntoView {
                     }
                     ViewTab::Nodes => {
                         let node_list = nodes.get();
-                        view! { <NodesPanel nodes=node_list send_msg=send_msg /> }.into_any()
+                        let is_conn = connected.get();
+                        let open_settings = Callback::new(move |_: ()| set_active_tab.set(ViewTab::Settings));
+                        view! {
+                            <NodesPanel
+                                nodes=node_list
+                                is_connected=is_conn
+                                open_settings=open_settings
+                                send_msg=send_msg
+                            />
+                        }.into_any()
                     }
                     ViewTab::Settings => view! {
                         <div class="flex flex-col gap-4 max-w-xl">
@@ -807,12 +820,34 @@ fn NotificationCard(
 #[component]
 fn NodesPanel(
     nodes: Vec<NodeInfo>,
+    is_connected: bool,
+    open_settings: Callback<()>,
     send_msg: Callback<ClientToHubMessage>,
 ) -> impl IntoView {
+    if !is_connected {
+        return view! {
+            <div class="bg-amber-950/30 border border-amber-600/40 rounded-2xl p-8 flex flex-col items-center gap-3 text-center">
+                <h3 class="font-semibold text-amber-200 text-sm">
+                    "Web UI is not authenticated with your Master Hub yet"
+                </h3>
+                <p class="text-xs text-slate-300 max-w-md">
+                    "Enter the exact `CLUSTER_SECRET` from your Portainer stack inside the Connection tab so the UI can load your nodes and Eitaa/Bale/Gmail/Telegram account logins."
+                </p>
+                <button
+                    class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition"
+                    on:click=move |_| open_settings.run(())
+                >
+                    "Open Connection Tab & Set Secret"
+                </button>
+            </div>
+        }
+        .into_any();
+    }
+
     if nodes.is_empty() {
         return view! {
             <div class="border border-dashed border-slate-800 rounded-2xl p-10 text-center text-slate-500 text-sm">
-                "No agent nodes registered yet. Deploy `notifigator-node` on your VPS or Home Server."
+                "Connected to Hub, waiting for agent role to register... Check container logs if `NODE_ROLES` does not include `agent`."
             </div>
         }
         .into_any();
@@ -834,7 +869,7 @@ fn NodesPanel(
                             </span>
                         </div>
 
-                        <div class="flex flex-col gap-2">
+                        <div class="flex flex-col gap-2.5">
                             {node.connectors.into_iter().map(|conn| {
                                 let target_nid = nid.clone();
                                 view! { <ConnectorRow node_id=target_nid connector=conn send_msg=send_msg /> }
@@ -854,19 +889,46 @@ fn ConnectorRow(
     connector: ConnectorStatus,
     send_msg: Callback<ClientToHubMessage>,
 ) -> impl IntoView {
+    let is_awaiting = matches!(connector.auth, ConnectorAuthState::AwaitingInput { .. });
+    let (manual_open, set_manual_open) = signal(false);
     let (secret_input, set_secret_input) = signal(String::new());
+
     let cid = connector.connector_id.clone();
     let cid_auth = cid.clone();
+    let cid_phone_btn = cid.clone();
+    let cid_refresh_btn = cid.clone();
     let nid_toggle = node_id.clone();
-    let nid_auth = node_id;
+    let nid_auth = node_id.clone();
+    let nid_phone_btn = node_id.clone();
+    let nid_refresh_btn = node_id;
     let is_enabled = connector.enabled;
+    let is_web_browser_connector = matches!(
+        connector.platform,
+        Platform::Eitaa | Platform::Bale | Platform::X
+    );
+
+    let placeholder_txt = match connector.platform {
+        Platform::Eitaa | Platform::Bale => "Phone (+98912...) or SMS OTP Code...",
+        Platform::Gmail => "you@gmail.com:16_char_app_password",
+        Platform::Telegram => "Telegram Bot / Relay Token...",
+        _ => "Enter login credential / code...",
+    };
 
     let status_badge = match &connector.auth {
         ConnectorAuthState::Disabled => ("Disabled", "text-slate-500"),
         ConnectorAuthState::Starting => ("Starting...", "text-sky-400"),
-        ConnectorAuthState::Authenticated { .. } => ("Active", "text-emerald-400"),
-        ConnectorAuthState::AwaitingInput { .. } => ("Login Required", "text-amber-400"),
+        ConnectorAuthState::Authenticated { .. } => ("Connected", "text-emerald-400"),
+        ConnectorAuthState::AwaitingInput { .. } => ("Login Needed", "text-amber-400"),
         ConnectorAuthState::Error { .. } => ("Error", "text-rose-400"),
+    };
+
+    let (auth_instructions, qr_url) = match &connector.auth {
+        ConnectorAuthState::AwaitingInput {
+            instructions,
+            qr_data_url,
+            ..
+        } => (Some(instructions.clone()), qr_data_url.clone()),
+        _ => (None, None),
     };
 
     view! {
@@ -876,53 +938,115 @@ fn ConnectorRow(
                     <span class="text-xs font-semibold text-slate-200">{connector.platform.display_name().to_string()}</span>
                     <span class=format!("text-[11px] font-medium {}", status_badge.1)>{status_badge.0}</span>
                 </div>
-                <button
-                    class=format!(
-                        "text-[11px] px-2.5 py-1 rounded-lg border transition {}",
-                        if is_enabled {
-                            "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
-                        } else {
-                            "bg-indigo-600/20 border-indigo-500/40 text-indigo-300 hover:bg-indigo-600/30"
+                <div class="flex items-center gap-1.5">
+                    {is_enabled.then(|| view! {
+                        <button
+                            class="text-[11px] px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 transition"
+                            on:click=move |_| set_manual_open.update(|v| *v = !*v)
+                        >
+                            "Account / OTP"
+                        </button>
+                    })}
+                    <button
+                        class=format!(
+                            "text-[11px] px-2.5 py-1 rounded-lg border transition {}",
+                            if is_enabled {
+                                "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
+                            } else {
+                                "bg-indigo-600/20 border-indigo-500/40 text-indigo-300 hover:bg-indigo-600/30"
+                            }
+                        )
+                        on:click=move |_| {
+                            send_msg.run(ClientToHubMessage::DispatchAction {
+                                action_id: Uuid::new_v4(),
+                                target_node_id: nid_toggle.clone(),
+                                action: UserAction::ToggleConnector {
+                                    connector_id: cid.clone(),
+                                    enabled: !is_enabled,
+                                },
+                            });
                         }
-                    )
-                    on:click=move |_| {
-                        send_msg.run(ClientToHubMessage::DispatchAction {
-                            action_id: Uuid::new_v4(),
-                            target_node_id: nid_toggle.clone(),
-                            action: UserAction::ToggleConnector {
-                                connector_id: cid.clone(),
-                                enabled: !is_enabled,
-                            },
-                        });
-                    }
-                >
-                    {if is_enabled { "Disable" } else { "Enable" }}
-                </button>
+                    >
+                        {if is_enabled { "Disable" } else { "Enable" }}
+                    </button>
+                </div>
             </div>
 
-            {match connector.auth {
+            {match &connector.auth {
                 ConnectorAuthState::Authenticated { account_label: Some(lbl) } => view! {
-                    <p class="text-[11px] text-slate-400">{lbl}</p>
+                    <p class="text-[11px] text-emerald-300/90">{lbl.clone()}</p>
                 }.into_any(),
                 ConnectorAuthState::Error { message } => view! {
-                    <p class="text-[11px] text-rose-400">{message}</p>
+                    <p class="text-[11px] text-rose-400">{message.clone()}</p>
                 }.into_any(),
-                ConnectorAuthState::AwaitingInput { instructions, qr_data_url, .. } => view! {
-                    <div class="flex flex-col gap-2 pt-1 border-t border-slate-800">
-                        <p class="text-[11px] text-amber-200">{instructions}</p>
-                        {qr_data_url.map(|qr| view! {
-                            <img src=qr alt="Login QR" class="w-40 h-40 rounded-lg border border-slate-700 bg-white p-1" />
+                _ => ().into_any(),
+            }}
+
+            {move || (is_awaiting || manual_open.get()).then(|| {
+                let nid_send = nid_auth.clone();
+                let cid_send = cid_auth.clone();
+                let nid_ph = nid_phone_btn.clone();
+                let cid_ph = cid_phone_btn.clone();
+                let nid_ref = nid_refresh_btn.clone();
+                let cid_ref = cid_refresh_btn.clone();
+                let instr = auth_instructions.clone();
+                let qr = qr_url.clone();
+
+                view! {
+                    <div class="flex flex-col gap-2.5 pt-2 border-t border-slate-800">
+                        {instr.map(|txt| view! {
+                            <p class="text-[11px] text-amber-200 leading-relaxed">{txt}</p>
                         })}
+
+                        {qr.map(|src| view! {
+                            <img src=src alt="Live Browser Login Screen" class="w-full max-w-xs rounded-lg border border-slate-700 bg-white p-1 self-center" />
+                        })}
+
+                        {is_web_browser_connector.then(|| view! {
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button
+                                    class="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                                    on:click=move |_| {
+                                        send_msg.run(ClientToHubMessage::DispatchAction {
+                                            action_id: Uuid::new_v4(),
+                                            target_node_id: nid_ph.clone(),
+                                            action: UserAction::SubmitConnectorAuth {
+                                                connector_id: cid_ph.clone(),
+                                                secret_or_code: "__SWITCH_TO_PHONE__".into(),
+                                            },
+                                        });
+                                    }
+                                >
+                                    "Switch to Phone Login"
+                                </button>
+                                <button
+                                    class="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                                    on:click=move |_| {
+                                        send_msg.run(ClientToHubMessage::DispatchAction {
+                                            action_id: Uuid::new_v4(),
+                                            target_node_id: nid_ref.clone(),
+                                            action: UserAction::SubmitConnectorAuth {
+                                                connector_id: cid_ref.clone(),
+                                                secret_or_code: "__REFRESH_SCREEN__".into(),
+                                            },
+                                        });
+                                    }
+                                >
+                                    "Refresh Live Screen"
+                                </button>
+                            </div>
+                        })}
+
                         <div class="flex items-center gap-1.5">
                             <input
                                 type="text"
-                                placeholder="Enter OTP / Phone / Token..."
-                                class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100"
+                                placeholder=placeholder_txt
+                                class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
                                 prop:value=move || secret_input.get()
                                 on:input=move |e| set_secret_input.set(event_target_value(&e))
                             />
                             <button
-                                class="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs"
+                                class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition"
                                 on:click=move |_| {
                                     let val = secret_input.get().trim().to_string();
                                     if val.is_empty() {
@@ -930,9 +1054,9 @@ fn ConnectorRow(
                                     }
                                     send_msg.run(ClientToHubMessage::DispatchAction {
                                         action_id: Uuid::new_v4(),
-                                        target_node_id: nid_auth.clone(),
+                                        target_node_id: nid_send.clone(),
                                         action: UserAction::SubmitConnectorAuth {
-                                            connector_id: cid_auth.clone(),
+                                            connector_id: cid_send.clone(),
                                             secret_or_code: val,
                                         },
                                     });
@@ -943,9 +1067,8 @@ fn ConnectorRow(
                             </button>
                         </div>
                     </div>
-                }.into_any(),
-                _ => ().into_any(),
-            }}
+                }
+            })}
         </div>
     }
 }

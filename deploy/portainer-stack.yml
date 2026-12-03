@@ -24,6 +24,7 @@ services:
       GMAIL_APP_PASSWORD: "${GMAIL_APP_PASSWORD:-}"
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
       PINCHTAB_URL: "${PINCHTAB_URL:-http://pinchtab:9867}"
+      PINCHTAB_TOKEN: "${CLUSTER_SECRET}"
       OBSCURA_URL: "${OBSCURA_URL:-http://obscura:9222}"
     volumes:
       - notifigator_data:/data
@@ -39,8 +40,16 @@ services:
     networks:
       - default
     environment:
+      PINCHTAB_TOKEN: "${CLUSTER_SECRET}"
       BRIDGE_PORT: "9867"
       BRIDGE_HEADLESS: "true"
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /data/.config/pinchtab
+        printf '{"server":{"bind":"0.0.0.0","port":9867,"token":"%s"},"security":{"allowEvaluate":true}}\n' "$$PINCHTAB_TOKEN" > /data/.config/pinchtab/config.json
+        exec docker-entrypoint.sh
     volumes:
       - pinchtab_data:/data
 
