@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.ali.notifigator.plugin"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24
