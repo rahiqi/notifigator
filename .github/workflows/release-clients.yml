@@ -1,0 +1,185 @@
+name: Release Windows & Android Clients
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to create/update (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  # 1. Build Windows x86_64 Desktop Client (.msi, NSIS -setup.exe, and portable .exe)
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain + WASM target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-tauri
+
+      - name: Install trunk and tauri-cli binaries
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,tauri-cli
+
+      - name: Build Leptos WASM UI
+        working-directory: apps/client/ui
+        run: trunk build --release
+
+      - name: Build Tauri Windows x64 Client & Installers
+        working-directory: apps/client/src-tauri
+        run: cargo tauri build --target x86_64-pc-windows-msvc --config "{\"build\":{\"beforeBuildCommand\":\"\"}}"
+
+      - name: Stage Windows Release Artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          $releaseDir = "target/x86_64-pc-windows-msvc/release"
+          Copy-Item "$releaseDir/notifigator-client.exe" "dist-windows/Notifigator-windows-x64-portable.exe"
+          Get-ChildItem "$releaseDir/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Copy-Item -Destination dist-windows/
+          Get-ChildItem "$releaseDir/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Copy-Item -Destination dist-windows/
+          Get-ChildItem dist-windows
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-client
+          path: dist-windows/*
+
+  # 2. Build Signed Android APK (Unified Client UI + Background NotificationListenerService)
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux host packages for Tauri workspace
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config zipalign apksigner
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 35, Build-Tools & NDK 27
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain + Android & WASM targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-tauri
+
+      - name: Install trunk and tauri-cli binaries
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,tauri-cli
+
+      - name: Build Leptos WASM UI
+        working-directory: apps/client/ui
+        run: trunk build --release
+
+      - name: Initialize & Build Tauri Android APK (Client + NotificationListenerService)
+        working-directory: apps/client/src-tauri
+        run: |
+          cargo tauri android init --ci
+          cargo tauri android build --apk --config '{"build":{"beforeBuildCommand":""}}'
+
+      - name: Sign & Align Android APK for Direct Phone Installation
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          mkdir -p dist-android
+          UNSIGNED_APK=$(find apps/client/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "Found built APK: $UNSIGNED_APK"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
+            KS_PASS="${ANDROID_KEYSTORE_PASSWORD}"
+            KS_ALIAS="${ANDROID_KEY_ALIAS:-notifigator}"
+          else
+            keytool -genkeypair -v -keystore release.keystore -alias notifigator \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass notifigator123 -keypass notifigator123 \
+              -dname "CN=Notifigator, OU=SelfHosted, O=Notifigator, L=Tehran, S=Tehran, C=IR"
+            KS_PASS="notifigator123"
+            KS_ALIAS="notifigator"
+          fi
+
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED_APK" dist-android/aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.keystore \
+            --ks-key-alias "$KS_ALIAS" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KS_PASS" \
+            --out dist-android/Notifigator-android-universal.apk \
+            dist-android/aligned.apk
+          rm -f dist-android/aligned.apk release.keystore
+          ls -lh dist-android/
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist-android/*.apk
+
+  # 3. Create GitHub Release with Both Windows & Android Downloads Attached
+  publish-release:
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Built Client Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Resolve Release Tag
+        id: tag
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${{ inputs.release_tag || 'v0.1.0' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: "Notifigator ${{ steps.tag.outputs.name }}"
+          generate_release_notes: true
+          files: release-assets/*

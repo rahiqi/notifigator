@@ -12,7 +12,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-notifigator-core = { path = "../../../crates/core" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-android-notif = { path = "plugins/android-notif" }
 serde.workspace = true

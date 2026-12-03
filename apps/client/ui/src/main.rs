@@ -5,8 +5,71 @@ use notifigator_core::{
 };
 use uuid::Uuid;
 use wasm_bindgen::closure::Closure;
+use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{MessageEvent, WebSocket};
+
+#[wasm_bindgen(inline_js = r#"
+export function is_tauri_env() {
+  return typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
+}
+
+export async function tauri_check_notif_permission() {
+  if (!is_tauri_env()) return false;
+  try {
+    const res = await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|check_permission', {});
+    return !!(res && res.granted);
+  } catch (_) {
+    return false;
+  }
+}
+
+export async function tauri_request_notif_permission() {
+  if (!is_tauri_env()) return;
+  try {
+    await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|request_permission', {});
+  } catch (_) {}
+}
+
+export async function tauri_configure_bg_sync(clientWsUrl, clusterSecret) {
+  if (!is_tauri_env()) return false;
+  try {
+    const hubNodeWsUrl = clientWsUrl.replace(/\/ws\/client\/?$/, '/ws/node');
+    const hubHttpUrl = clientWsUrl
+      .replace(/^wss:/, 'https:')
+      .replace(/^ws:/, 'http:')
+      .replace(/\/ws\/client\/?$/, '');
+    await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|configure_background_sync', {
+      hubHttpUrl,
+      hubNodeWsUrl,
+      clusterSecret,
+      nodeId: 'android-phone'
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export async function tauri_open_original_notif(nativeRef) {
+  if (!is_tauri_env() || !nativeRef) return false;
+  try {
+    const res = await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|open_original_notification', {
+      nativeRef
+    });
+    return !!(res && res.opened);
+  } catch (_) {
+    return false;
+  }
+}
+"#)]
+extern "C" {
+    fn is_tauri_env() -> bool;
+    async fn tauri_check_notif_permission() -> JsValue;
+    async fn tauri_request_notif_permission() -> JsValue;
+    async fn tauri_configure_bg_sync(client_ws_url: &str, cluster_secret: &str) -> JsValue;
+    async fn tauri_open_original_notif(native_ref: &str) -> JsValue;
+}
 
 fn main() {
     console_error_panic_hook::set_once();
@@ -430,36 +493,83 @@ fn App() -> impl IntoView {
                         view! { <NodesPanel nodes=node_list send_msg=send_msg /> }.into_any()
                     }
                     ViewTab::Settings => view! {
-                        <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-4 max-w-xl">
-                            <h2 class="font-semibold text-sm text-slate-200">"Master Hub Connection"</h2>
-                            <label class="flex flex-col gap-1 text-xs text-slate-400">
-                                "Hub WebSocket URL (`ws://` or `wss://`)"
-                                <input
-                                    type="text"
-                                    class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-sm"
-                                    prop:value=move || hub_url.get()
-                                    on:input=move |e| set_hub_url.set(event_target_value(&e))
-                                />
-                            </label>
-                            <label class="flex flex-col gap-1 text-xs text-slate-400">
-                                "Cluster Secret"
-                                <input
-                                    type="password"
-                                    class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-sm"
-                                    prop:value=move || secret.get()
-                                    on:input=move |e| set_secret.set(event_target_value(&e))
-                                />
-                            </label>
-                            <button
-                                class="self-start px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
-                                on:click=move |_| {
-                                    save_storage("notifigator_hub_url", &hub_url.get());
-                                    save_storage("notifigator_secret", &secret.get());
-                                    connect_ws.run(());
-                                }
-                            >
-                                "Save & Reconnect"
-                            </button>
+                        <div class="flex flex-col gap-4 max-w-xl">
+                            <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
+                                <h2 class="font-semibold text-sm text-slate-200">"Master Hub Connection"</h2>
+                                <label class="flex flex-col gap-1 text-xs text-slate-400">
+                                    "Hub WebSocket URL (`ws://` or `wss://`)"
+                                    <input
+                                        type="text"
+                                        class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-sm"
+                                        prop:value=move || hub_url.get()
+                                        on:input=move |e| set_hub_url.set(event_target_value(&e))
+                                    />
+                                </label>
+                                <label class="flex flex-col gap-1 text-xs text-slate-400">
+                                    "Cluster Secret"
+                                    <input
+                                        type="password"
+                                        class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-sm"
+                                        prop:value=move || secret.get()
+                                        on:input=move |e| set_secret.set(event_target_value(&e))
+                                    />
+                                </label>
+                                <button
+                                    class="self-start px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
+                                    on:click=move |_| {
+                                        let u = hub_url.get();
+                                        let s = secret.get();
+                                        save_storage("notifigator_hub_url", &u);
+                                        save_storage("notifigator_secret", &s);
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            let _ = tauri_configure_bg_sync(&u, &s).await;
+                                        });
+                                        connect_ws.run(());
+                                    }
+                                >
+                                    "Save & Reconnect"
+                                </button>
+                            </div>
+
+                            {is_tauri_env().then(|| view! {
+                                <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-3">
+                                    <h2 class="font-semibold text-sm text-slate-200">"Android Background Collector"</h2>
+                                    <p class="text-xs text-slate-400">
+                                        "On Android, grant Notification Access once so Notifigator can silently capture SMS, WhatsApp, and local app alerts in the background and execute Quick Replies."
+                                    </p>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <button
+                                            class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition"
+                                            on:click=move |_| {
+                                                wasm_bindgen_futures::spawn_local(async move {
+                                                    let _ = tauri_request_notif_permission().await;
+                                                });
+                                            }
+                                        >
+                                            "Grant Android Notification Access"
+                                        </button>
+                                        <button
+                                            class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition"
+                                            on:click=move |_| {
+                                                wasm_bindgen_futures::spawn_local(async move {
+                                                    let res = tauri_check_notif_permission().await;
+                                                    let granted = res.as_bool().unwrap_or(false);
+                                                    set_toast.set(Some((
+                                                        granted,
+                                                        if granted {
+                                                            "Android Notification Listener permission is ACTIVE.".into()
+                                                        } else {
+                                                            "Notification Listener permission is NOT enabled yet.".into()
+                                                        },
+                                                    )));
+                                                });
+                                            }
+                                        >
+                                            "Check Status"
+                                        </button>
+                                    </div>
+                                </div>
+                            })}
                         </div>
                     }.into_any(),
                 }}
@@ -621,14 +731,32 @@ fn NotificationCard(
                     })}
                 </div>
 
-                {event.can_quick_reply.then(|| view! {
-                    <button
-                        class="px-3 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-medium transition"
-                        on:click=move |_| set_reply_open.update(|v| *v = !*v)
-                    >
-                        "Quick Reply"
-                    </button>
-                })}
+                <div class="flex items-center gap-2">
+                    {(event.can_deep_link && is_tauri_env()).then(|| {
+                        let nref_open = event.native_ref.clone().unwrap_or_default();
+                        view! {
+                            <button
+                                class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+                                on:click=move |_| {
+                                    let r = nref_open.clone();
+                                    wasm_bindgen_futures::spawn_local(async move {
+                                        let _ = tauri_open_original_notif(&r).await;
+                                    });
+                                }
+                            >
+                                "Open in App"
+                            </button>
+                        }
+                    })}
+                    {event.can_quick_reply.then(|| view! {
+                        <button
+                            class="px-3 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-medium transition"
+                            on:click=move |_| set_reply_open.update(|v| *v = !*v)
+                        >
+                            "Quick Reply"
+                        </button>
+                    })}
+                </div>
             </div>
 
             // Inline Quick Reply Drawer

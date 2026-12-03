@@ -16,9 +16,13 @@ pub fn run() {
                 let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
-                let _tray = TrayIconBuilder::new()
+                let mut tray_builder = TrayIconBuilder::new()
                     .menu(&menu)
-                    .tooltip("Notifigator — Unified Notification Hub")
+                    .tooltip("Notifigator — Unified Notification Hub");
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
+                let _tray = tray_builder
                     .on_menu_event(|app_handle, event| match event.id.as_ref() {
                         "show" => {
                             if let Some(win) = app_handle.get_webview_window("main") {
