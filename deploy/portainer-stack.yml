@@ -1,23 +1,23 @@
-# Stack 2 (Deploy SECOND on your Home Server in Portainer, after `traefik.yml`):
-# Notifigator Master Hub + Domestic Agent (behind Traefik HTTPS/WSS)
-#
-# Required Portainer Environment Variables:
-#   NOTIF_DOMAIN=notif.yourdomain.com
-#   CLUSTER_SECRET=choose-a-strong-secret
-#   COMPOSE_PROFILES=browser          # (`browser`, `ai`, or `browser,ai`)
+# Base Portainer Stack for Notifigator
+# - For an Agent-only server (e.g. Foreign VPS): deploy ONLY `deploy/portainer-stack.yml`
+# - For a Hub / Hub+Agent server (e.g. Home Server): deploy `deploy/portainer-stack.yml` + `deploy/traefik.yml` together
 
 services:
   notifigator-node:
     image: ${NOTIFIGATOR_IMAGE:-ghcr.io/rahiqi/notifigator-node:latest}
     container_name: notifigator-node
     restart: unless-stopped
+    expose:
+      - "8080"
+    networks:
+      - default
     environment:
-      NODE_ID: "${NODE_ID:-iran-home}"
+      NODE_ID: "${NODE_ID:-local-node}"
       NODE_ROLES: "${NODE_ROLES:-hub,agent}"
       BIND_ADDR: "0.0.0.0:8080"
       HUB_WS_URL: "${HUB_WS_URL:-ws://127.0.0.1:8080/ws/node}"
-      CLUSTER_SECRET: "${CLUSTER_SECRET:-change-me-strong-secret}"
-      ENABLED_CONNECTORS: "${ENABLED_CONNECTORS:-eitaa,bale}"
+      CLUSTER_SECRET: "${CLUSTER_SECRET:?Set CLUSTER_SECRET in Portainer env vars}"
+      ENABLED_CONNECTORS: "${ENABLED_CONNECTORS:-demo}"
       DATA_DIR: "/data"
       STATIC_UI_DIR: "/app/ui"
       GMAIL_USER: "${GMAIL_USER:-}"
@@ -27,35 +27,25 @@ services:
       OBSCURA_URL: "${OBSCURA_URL:-http://obscura:9222}"
     volumes:
       - notifigator_data:/data
-    networks:
-      - default
-      - traefik-public
-    labels:
-      - "traefik.enable=true"
-      - "traefik.docker.network=traefik-public"
-      - "traefik.http.routers.notifigator.rule=Host(`${NOTIF_DOMAIN:-localhost}`)"
-      - "traefik.http.routers.notifigator.entrypoints=websecure"
-      - "traefik.http.routers.notifigator.tls.certresolver=letsencrypt"
-      - "traefik.http.services.notifigator.loadbalancer.server.port=8080"
 
   # Sidecar 1: PinchTab (Persistent IndexedDB/WebWorker browser for Eitaa, Bale, X)
-  # Enabled when Portainer env var COMPOSE_PROFILES includes `browser`
+  # Enable via Portainer env var: COMPOSE_PROFILES=browser (or browser,ai)
   pinchtab:
     image: pinchtab/pinchtab:latest
     container_name: notifigator-pinchtab
     profiles: ["browser"]
     restart: unless-stopped
     shm_size: "512mb"
+    networks:
+      - default
     environment:
       BRIDGE_PORT: "9867"
       BRIDGE_HEADLESS: "true"
     volumes:
       - pinchtab_data:/data
-    networks:
-      - default
 
   # Sidecar 2: Obscura (~57MB distroless Rust headless engine for fast Markdown URL unfurling)
-  # Enabled when Portainer env var COMPOSE_PROFILES includes `ai`
+  # Enable via Portainer env var: COMPOSE_PROFILES=ai (or browser,ai)
   obscura:
     image: h4ckf0r0day/obscura:latest
     container_name: notifigator-obscura
@@ -67,7 +57,3 @@ services:
 volumes:
   notifigator_data:
   pinchtab_data:
-
-networks:
-  traefik-public:
-    external: true

@@ -1,44 +1,24 @@
-# Stack 1 (Deploy FIRST on your Home Server in Portainer):
-# Traefik v3 Reverse Proxy + Automatic Let's Encrypt HTTPS/WSS
-#
-# Required Portainer Environment Variable:
-#   ACME_EMAIL=you@yourdomain.com
+# Traefik Compose Overlay for Hub / Hub+Agent Nodes
+# Merge with `deploy/portainer-stack.yml` in Portainer:
+#   Stacks -> Add stack -> Repository
+#   Compose path:    deploy/portainer-stack.yml
+#   Additional path: deploy/traefik.yml
 
 services:
-  traefik:
-    image: traefik:v3
-    container_name: traefik
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    ports:
-      - "80:80"
-      - "443:443"
-    command:
-      - "--log.level=INFO"
-      - "--providers.docker=true"
-      - "--providers.docker.exposedbydefault=false"
-      - "--providers.docker.network=traefik-public"
-      # Entrypoints (80 -> auto-redirect to 443 HTTPS/WSS)
-      - "--entrypoints.web.address=:80"
-      - "--entrypoints.web.http.redirections.entryPoint.to=websecure"
-      - "--entrypoints.web.http.redirections.entryPoint.scheme=https"
-      - "--entrypoints.websecure.address=:443"
-      # Automatic Let's Encrypt TLS certificate resolver
-      - "--certificatesresolvers.letsencrypt.acme.httpchallenge=true"
-      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
-      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}"
-      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - traefik_letsencrypt:/letsencrypt
+  notifigator-node:
     networks:
-      - traefik-public
-
-volumes:
-  traefik_letsencrypt:
+      - default
+      - traefik_net
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:-traefik}"
+      - "traefik.http.routers.notifigator.rule=Host(`${HUB_DOMAIN:?Set HUB_DOMAIN in Portainer env vars}`)"
+      - "traefik.http.routers.notifigator.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+      - "traefik.http.routers.notifigator.tls=true"
+      - "traefik.http.routers.notifigator.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}"
+      - "traefik.http.services.notifigator.loadbalancer.server.port=8080"
 
 networks:
-  traefik-public:
-    name: traefik-public
-    driver: bridge
+  traefik_net:
+    name: ${TRAEFIK_NETWORK:-traefik}
+    external: true
