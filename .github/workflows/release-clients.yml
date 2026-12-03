@@ -41,9 +41,11 @@ jobs:
         working-directory: apps/client/ui
         run: trunk build --release
 
-      - name: Build Tauri Windows x64 Client & Installers
+      - name: Generate Multi-Resolution Tauri Icons & Build Windows x64 Installers
         working-directory: apps/client/src-tauri
-        run: cargo tauri build --target x86_64-pc-windows-msvc --config "{\"build\":{\"beforeBuildCommand\":\"\"}}"
+        run: |
+          cargo tauri icon icons/icon.png
+          cargo tauri build --target x86_64-pc-windows-msvc --config tauri.ci.json
 
       - name: Stage Windows Release Artifacts
         shell: pwsh
@@ -72,7 +74,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config zipalign apksigner
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -80,15 +82,18 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Platform 35, Build-Tools & NDK 27
+      - name: Configure Preinstalled Android SDK & Install NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMANAGER (SDK_ROOT=$SDK_ROOT)"
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain + Android & WASM targets
         uses: dtolnay/rust-toolchain@stable
@@ -112,8 +117,9 @@ jobs:
       - name: Initialize & Build Tauri Android APK (Client + NotificationListenerService)
         working-directory: apps/client/src-tauri
         run: |
+          cargo tauri icon icons/icon.png
           cargo tauri android init --ci
-          cargo tauri android build --apk --config '{"build":{"beforeBuildCommand":""}}'
+          cargo tauri android build --apk --config tauri.ci.json
 
       - name: Sign & Align Android APK for Direct Phone Installation
         env:
@@ -138,7 +144,7 @@ jobs:
             KS_ALIAS="notifigator"
           fi
 
-          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED_APK" dist-android/aligned.apk
           "$BUILD_TOOLS/apksigner" sign \
             --ks release.keystore \
