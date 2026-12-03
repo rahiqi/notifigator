@@ -43,6 +43,7 @@ COMPOSE_PROFILES=browser
 ```env
 NODE_ID=foreign-vps
 NODE_ROLES=agent
+DOCKER_REGISTRY=docker.io/
 HUB_WS_URL=wss://notif.yourdomain.com/ws/node
 CLUSTER_SECRET=your-strong-secret
 ENABLED_CONNECTORS=telegram,gmail,x

@@ -4,7 +4,7 @@
 
 services:
   notifigator-node:
-    image: ${NOTIFIGATOR_IMAGE:-ghcr.io/rahiqi/notifigator-node:latest}
+    image: ${NOTIFIGATOR_IMAGE:-${GHCR_REGISTRY:-ghcr.io/}rahiqi/notifigator-node:latest}
     container_name: notifigator-node
     restart: unless-stopped
     expose:
@@ -31,7 +31,7 @@ services:
   # Sidecar 1: PinchTab (Persistent IndexedDB/WebWorker browser for Eitaa, Bale, X)
   # Enable via Portainer env var: COMPOSE_PROFILES=browser (or browser,ai)
   pinchtab:
-    image: pinchtab/pinchtab:latest
+    image: ${DOCKER_REGISTRY:-docker.arvancloud.ir/}pinchtab/pinchtab:latest
     container_name: notifigator-pinchtab
     profiles: ["browser"]
     restart: unless-stopped
@@ -47,7 +47,7 @@ services:
   # Sidecar 2: Obscura (~57MB distroless Rust headless engine for fast Markdown URL unfurling)
   # Enable via Portainer env var: COMPOSE_PROFILES=ai (or browser,ai)
   obscura:
-    image: h4ckf0r0day/obscura:latest
+    image: ${DOCKER_REGISTRY:-docker.arvancloud.ir/}h4ckf0r0day/obscura:latest
     container_name: notifigator-obscura
     profiles: ["ai"]
     restart: unless-stopped
