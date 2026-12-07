@@ -10,7 +10,8 @@ Unified, **Zero-"Seen"** notification & quick-action hub built in pure **Rust** 
   - `NODE_ROLES=hub` — Pure Master Hub.
 - **Zero-"Seen" Guarantees:**
   - **Gmail:** RFC 3501 `EXAMINE INBOX` (read-only) + `BODY.PEEK[...]` + `IDLE` push.
-  - **Eitaa, Bale & X (`PinchTab` sidecar):** Persistent `IndexedDB` session with `document.hasFocus = () => false` and `window.Notification` interception—never opens chat threads.
+  - **Eitaa:** The bundled [EitaaBun](https://github.com/ghaemifard/EitaaBun) protocol client polls the personal account and its channels independently. Enable `eitaa` on the domestic agent, then enter your phone number, login code and any two-step password under **Nodes & Auth → Eitaa**. The agent stores the session and sync positions in its private data volume and queues incoming messages without sending read receipts. A new account starts at its current position.
+  - **Bale & X (`PinchTab` sidecar):** A persistent browser collects notification previews. Bale can also collect changes to unread chat-list previews.
   - **Telegram:** Update streaming without `ReadHistory` + instant Quick Reply.
   - **WhatsApp, SMS & Calls (Android Tauri Plugin):** System-bound Kotlin `NotificationListenerService` capturing stacked `MessagingStyle` lines and preserving `RemoteInput` tokens for two-way Quick Reply.
 - **Agent-Friendly Unfurling (`Obscura`):** 1-click stealth URL-to-Markdown unfurling right inside notification cards.

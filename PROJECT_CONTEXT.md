@@ -6,6 +6,8 @@
 
 ## 1. Product Vision & Problem Statement
 
+The current domestic agent uses a direct Eitaa protocol worker for personal messages and channel posts. Eitaa sign-in runs through **Nodes & Auth**, and the agent stores the session and sync positions in its data volume. Bale uses the existing PinchTab browser session. The browser-based Eitaa design described later in this roadmap predates the direct connector.
+
 A busy user interacts daily across **both global platforms** (**Telegram, WhatsApp, Gmail, X/Twitter**) and **Iranian domestic platforms** (**Eitaa, Bale**, plus **SMS / bank OTPs / calls**). Checking 6–8 separate apps across phone and desktop causes constant context switching, missed notifications, and unintended "Seen" (`✓✓`) pressure.
 
 **Notifigator** aggregates notifications and message previews from **all** of these sources into **one self-hosted system** viewed from a **single cross-platform client app** (Desktop Windows/macOS/Linux, Android `.apk`, and Web UI).

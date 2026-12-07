@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 /// JavaScript injected into PinchTab tabs (`web.eitaa.com`, `web.bale.ai`, `x.com`).
 ///
-/// Forces `document.hasFocus() === false` so MTProto web apps (Eitaa/Bale) NEVER send
-/// `messages.readHistory` ("Seen" receipts) and always emit Web Notifications into our queue.
+/// Captures page-context notifications and reports the page as hidden. The
+/// messenger controls read receipts and notifications emitted by its workers.
 const ZERO_SEEN_INTERCEPTOR_JS: &str = r#"
 (() => {
   if (window.__notifigatorHooked) return true;
@@ -61,8 +61,9 @@ const ZERO_SEEN_INTERCEPTOR_JS: &str = r#"
 
 /// Auto-dismisses Bale's initial splash screen ("Got it" + "Login" buttons when no inputs exist yet),
 /// inspects login stage across Eitaa Web, Bale Web, and X, and drains intercepted notifications.
-const DRAIN_AND_CHECK_AUTH_JS: &str = r#"
+const DRAIN_AND_CHECK_AUTH_JS: &str = concat!(r#"
 (() => {
+    "#, include_str!("bale_previews.js"), r#"
   const q = window.__notifigatorQueue || [];
   const items = q.splice(0, q.length);
 
@@ -85,25 +86,30 @@ const DRAIN_AND_CHECK_AUTH_JS: &str = r#"
   const hasQrCanvas = !!document.querySelector('canvas, .qr-canvas, .auth-image, svg[class*="qr"]');
 
   // Detect logged-in workspace (chat list / sidebar present)
+  const bale = location.origin === 'https://web.bale.ai';
   const hasChatList = !!(
     document.querySelector('#folders-container, #column-left, .chatlist, [class*="ChatList"], [class*="chat-list"], [data-testid="AppTabBar_Notifications_Link"]')
-  );
+  ) || (bale && !!document.querySelector('[data-testid="dialog-tab"]') &&
+    !!document.querySelector("use[*|href='#bi-Contacts']"));
 
   const looksLikeOtp = /کد تایید|کد فعال|verification code|enter.*code|کد ارسال|کد پیامک/i.test(bodyText);
   const looksLikePhone = /شماره تلفن|شماره موبایل|mobile number|phone number|ورود با شماره|sign in|submit and continue/i.test(bodyText);
 
   let stage = 'authenticated';
   if (!hasChatList) {
-    if (looksLikeOtp) {
+    if (looksLikeOtp && (!bale || visibleInputs.length > 0)) {
       stage = 'otp';
+    } else if (bale) {
+      stage = visibleInputs.some(el => el.id === 'Mobile number' || el.type === 'tel') ? 'phone_or_qr' : 'unknown';
     } else if (looksLikePhone || hasQrCanvas || visibleInputs.length <= 3) {
       stage = 'phone_or_qr';
     }
   }
 
+  if (bale && hasChatList) items.push(...collectBalePreviews(items));
   return JSON.stringify({ items, stage, title: document.title || '' });
 })()
-"#;
+"#);
 
 const CLICK_PHONE_LOGIN_BTN_JS: &str = r#"
 (() => {
@@ -177,7 +183,6 @@ pub async fn run_pinchtab_connector(
                         "Attached to persistent PinchTab tab"
                     );
                     sleep(Duration::from_secs(3)).await;
-                    let _ = eval_js(&http, &base, token.as_deref(), &tab_id, ZERO_SEEN_INTERCEPTOR_JS).await;
                     active_tab_id = Some(tab_id);
                 }
                 Err(err) => {
@@ -198,6 +203,31 @@ pub async fn run_pinchtab_connector(
             continue;
         };
 
+        if platform == Platform::Bale {
+            let origin = eval_js(&http, &base, token.as_deref(), tab_id, "location.origin").await;
+            if origin.as_deref() != Ok("https://web.bale.ai") {
+                ctx.set_auth_state(ConnectorAuthState::Error {
+                    message: "Bale Web did not load. Check connectivity from the browser container.".into(),
+                }).await;
+                sleep(Duration::from_secs(6)).await;
+                if origin.is_ok() {
+                    // PinchTab lists the requested URL even when Chromium shows its
+                    // network error page. Reattaching alone never retries navigation.
+                    let _ = with_auth(
+                        http.post(format!("{base}/tabs/{tab_id}/navigate"))
+                            .json(&json!({ "url": target_url })),
+                        token.as_deref(),
+                    )
+                    .timeout(Duration::from_secs(35))
+                    .send()
+                    .await;
+                } else {
+                    active_tab_id = None;
+                }
+                continue;
+            }
+        }
+
         // Process user actions from Nodes & Auth panel
         while let Some(cmd) = ctx.try_recv_auth_submission().await {
             let trimmed = cmd.trim();
@@ -210,7 +240,10 @@ pub async fn run_pinchtab_connector(
                 cached_screenshot = fetch_screenshot_data_url(&http, &base, token.as_deref(), tab_id).await.ok();
                 last_qr_capture_ms = now_ms();
             } else if !trimmed.is_empty() {
-                let _ = fill_login_input_and_submit(&http, &base, token.as_deref(), tab_id, trimmed).await;
+                if let Err(message) = fill_login_input_and_submit(&http, &base, token.as_deref(), tab_id, trimmed, &platform).await {
+                    ctx.set_auth_state(ConnectorAuthState::Error { message }).await;
+                    continue;
+                }
                 sleep(Duration::from_millis(2000)).await;
                 cached_screenshot = fetch_screenshot_data_url(&http, &base, token.as_deref(), tab_id).await.ok();
                 last_qr_capture_ms = now_ms();
@@ -258,9 +291,9 @@ pub async fn run_pinchtab_connector(
                             })
                             .await;
                         }
-                        _ => {
+                        "authenticated" => {
                             let label = if drained.title.is_empty() {
-                                format!("{} Connected (Zero-Seen Active)", platform.display_name())
+                                format!("{} Connected", platform.display_name())
                             } else {
                                 format!("{} — {}", platform.display_name(), drained.title)
                             };
@@ -268,6 +301,11 @@ pub async fn run_pinchtab_connector(
                                 account_label: Some(label),
                             })
                             .await;
+                        }
+                        _ => {
+                            ctx.set_auth_state(ConnectorAuthState::Error {
+                                message: format!("{} screen not recognized", platform.display_name()),
+                            }).await;
                         }
                     }
 
@@ -360,7 +398,10 @@ async fn ensure_pinchtab_tab(
                     .unwrap_or(target_url);
                 for tab in list {
                     let u = tab.get("url").and_then(|x| x.as_str()).unwrap_or("");
-                    if u.contains(host_hint) {
+                    if reqwest::Url::parse(u).ok().is_some_and(|url| {
+                        url.scheme() == "https" && url.host_str() == Some(host_hint)
+                            && url.port().is_none()
+                    }) {
                         if let Some(id) = tab
                             .get("id")
                             .or_else(|| tab.get("tabId"))
@@ -490,14 +531,17 @@ async fn fill_login_input_and_submit(
     token: Option<&str>,
     tab_id: &str,
     value: &str,
+    platform: &Platform,
 ) -> Result<(), String> {
     let escaped = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
+    let bale = platform == &Platform::Bale;
     let js = format!(
         r#"(() => {{
             let rawVal = {escaped}.trim();
+            if ({bale} && location.origin !== 'https://web.bale.ai') return false;
             // Bale Web explicitly uses id="Mobile number" alongside id="Country" ("Iran") and expects 10 digits ("9123456789")
             const baleMobile = document.getElementById('Mobile number');
-            if (baleMobile) {{
+            if (baleMobile && (!{bale} || /^\+?[\d\s]+$/.test(rawVal))) {{
               let normalized = rawVal.replace(/\s+/g, '');
               if (normalized.startsWith('+98')) normalized = normalized.slice(3);
               else if (normalized.startsWith('0098')) normalized = normalized.slice(4);
@@ -535,6 +579,7 @@ async fn fill_login_input_and_submit(
               return true;
             }}
 
+            if ({bale} && !(inputs.length === 1 && inputs[0].autocomplete === 'one-time-code' && /^\d+$/.test(rawVal))) return false;
             const el = inputs.length > 1 ? inputs[inputs.length - 1] : inputs[0];
             if (!el) return false;
             el.focus();
@@ -555,6 +600,8 @@ async fn fill_login_input_and_submit(
             return true;
         }})()"#
     );
-    let _ = eval_js(http, base, token, tab_id, &js).await?;
-    Ok(())
+    match eval_js(http, base, token, tab_id, &js).await?.as_str() {
+        "true" => Ok(()),
+        _ => Err("Could not identify the requested login field".into()),
+    }
 }

@@ -29,7 +29,7 @@ services:
     volumes:
       - notifigator_data:/data
 
-  # Sidecar 1: PinchTab (Persistent IndexedDB/WebWorker browser for Eitaa, Bale, X)
+  # Sidecar 1: PinchTab (persistent browser for Bale and X; Eitaa runs directly in the node)
   # Enable via Portainer env var: COMPOSE_PROFILES=browser (or browser,ai)
   pinchtab:
     image: ${DOCKER_REGISTRY:-docker.arvancloud.ir/}pinchtab/pinchtab:latest

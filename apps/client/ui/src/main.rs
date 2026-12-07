@@ -7,11 +7,25 @@ use uuid::Uuid;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{MessageEvent, WebSocket};
+use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
 #[wasm_bindgen(inline_js = r#"
 export function is_tauri_env() {
   return typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
+}
+
+export function client_endpoint(input) {
+  const text = input.trim();
+  if (!text) throw new Error("Enter the hub hostname or its WebSocket URL.");
+  let url;
+  try { url = new URL(text.includes('://') ? text : 'wss://' + text); }
+  catch { throw new Error("Invalid hub address. Enter a hostname or a full WebSocket URL."); }
+  if (url.protocol === 'https:') url.protocol = 'wss:';
+  if (url.protocol === 'http:') url.protocol = 'ws:';
+  if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+    throw new Error("Use a WebSocket URL without credentials, a query, or a fragment.");
+  if (url.pathname === '/') url.pathname = '/ws/client';
+  return url.href;
 }
 
 export async function tauri_check_notif_permission() {
@@ -64,6 +78,8 @@ export async function tauri_open_original_notif(nativeRef) {
 }
 "#)]
 extern "C" {
+    #[wasm_bindgen(catch)]
+    fn client_endpoint(input: &str) -> Result<String, JsValue>;
     fn is_tauri_env() -> bool;
     async fn tauri_check_notif_permission() -> JsValue;
     async fn tauri_request_notif_permission() -> JsValue;
@@ -100,6 +116,9 @@ fn save_storage(key: &str, value: &str) {
 }
 
 fn default_ws_url() -> String {
+    if is_tauri_env() {
+        return String::new();
+    }
     if let Some(loc) = web_sys::window().map(|w| w.location()) {
         if let (Ok(proto), Ok(host)) = (loc.protocol(), loc.host()) {
             if (proto == "http:" || proto == "https:") && !host.is_empty() && !host.contains("1420")
@@ -144,6 +163,7 @@ fn App() -> impl IntoView {
     let (hub_url, set_hub_url) = signal(load_storage("notifigator_hub_url", &default_ws_url()));
     let (secret, set_secret) = signal(load_storage("notifigator_secret", "dev-cluster-secret"));
     let (connected, set_connected) = signal(false);
+    let (connection_error, set_connection_error) = signal::<Option<String>>(None);
     let (toast, set_toast) = signal::<Option<(bool, String)>>(None);
 
     let (notifications, set_notifications) = signal::<Vec<NotificationEvent>>(Vec::new());
@@ -170,20 +190,42 @@ fn App() -> impl IntoView {
     let connect_ws = Callback::new(move |_: ()| {
         ws_handle.with_value(|opt| {
             if let Some(old) = opt {
+                old.set_onopen(None);
+                old.set_onmessage(None);
+                old.set_onerror(None);
+                old.set_onclose(None);
                 let _ = old.close();
             }
         });
 
-        let url = hub_url.get_untracked();
+        ws_handle.set_value(None);
+        set_connected.set(false);
+        set_connection_error.set(None);
+        let url = match client_endpoint(&hub_url.get_untracked()) {
+            Ok(url) => url,
+            Err(error) => {
+                set_connection_error.set(Some(js_sys::Error::from(error).message().into()));
+                return;
+            }
+        };
+        set_hub_url.set(url.clone());
         let sec = secret.get_untracked();
-        let Ok(ws) = WebSocket::new(&url) else {
-            set_connected.set(false);
-            set_toast.set(Some((false, format!("Invalid WebSocket URL: {url}"))));
-            return;
+        let hint = if let Some(host_path) = url.strip_prefix("ws://") {
+            format!("For an HTTPS hub, use wss://{host_path}.")
+        } else {
+            "Check the phone’s network, the hub’s TLS certificate, and the WebSocket route.".into()
+        };
+        let ws = match WebSocket::new(&url) {
+            Ok(ws) => ws,
+            Err(error) => {
+                let reason = js_sys::Reflect::get(&error, &JsValue::from_str("message"))
+                    .ok().and_then(|v| v.as_string()).unwrap_or_else(|| "Connection blocked".into());
+                set_connection_error.set(Some(format!("{url} — {reason}. {hint}")));
+                return;
+            }
         };
 
         let on_open = Closure::<dyn FnMut()>::new(move || {
-            set_connected.set(true);
             send_msg.run(ClientToHubMessage::Authenticate {
                 client_name: "notifigator-leptos-client".into(),
                 cluster_secret: sec.clone(),
@@ -204,6 +246,8 @@ fn App() -> impl IntoView {
                     notifications: list,
                     nodes: node_list,
                 } => {
+                    set_connected.set(true);
+                    set_connection_error.set(None);
                     set_notifications.set(list);
                     set_nodes.set(node_list);
                 }
@@ -248,6 +292,7 @@ fn App() -> impl IntoView {
                 } => {
                     if !success && message.contains("Authentication failed") {
                         set_connected.set(false);
+                        set_connection_error.set(Some(message.clone()));
                         set_active_tab.set(ViewTab::Settings);
                     }
                     set_toast.set(Some((success, message)));
@@ -257,8 +302,26 @@ fn App() -> impl IntoView {
         ws.set_onmessage(Some(on_msg.as_ref().unchecked_ref()));
         on_msg.forget();
 
-        let on_close = Closure::<dyn FnMut()>::new(move || {
+        let failure = format!("Could not connect to {url}. {hint}");
+        let generic_failure = failure.clone();
+        let on_error = Closure::<dyn FnMut()>::new(move || {
+            if connection_error.get_untracked().is_none() {
+                set_connection_error.set(Some(generic_failure.clone()));
+            }
+        });
+        ws.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        on_error.forget();
+
+        let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |event: CloseEvent| {
+            let established = connected.get_untracked();
             set_connected.set(false);
+            if connection_error.get_untracked().as_ref().is_some_and(|msg| msg != &failure) {
+                return;
+            }
+            let reason = event.reason();
+            let detail = if reason.is_empty() { hint.clone() } else { reason };
+            let stage = if established { "Lost connection to" } else { "Could not connect to" };
+            set_connection_error.set(Some(format!("{stage} {url} (WebSocket {}). {detail}", event.code())));
         });
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         on_close.forget();
@@ -367,6 +430,13 @@ fn App() -> impl IntoView {
                     </button>
                 </div>
             </header>
+
+            {move || connection_error.get().map(|message| view! {
+                <div role="alert" class="px-4 py-2.5 rounded-xl border border-rose-700/50 bg-rose-950/60 text-xs text-rose-200 break-words">
+                    {message}
+                    <button class="ml-2 underline" on:click=move |_| set_active_tab.set(ViewTab::Settings)>"Connection settings"</button>
+                </div>
+            })}
 
             // Optional Action Toast
             {move || toast.get().map(|(ok, msg)| view! {
@@ -510,7 +580,7 @@ fn App() -> impl IntoView {
                             <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
                                 <h2 class="font-semibold text-sm text-slate-200">"Master Hub Connection"</h2>
                                 <label class="flex flex-col gap-1 text-xs text-slate-400">
-                                    "Hub WebSocket URL (`ws://` or `wss://`)"
+                                    "Hub hostname or WebSocket URL"
                                     <input
                                         type="text"
                                         class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-sm"
@@ -530,7 +600,10 @@ fn App() -> impl IntoView {
                                 <button
                                     class="self-start px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
                                     on:click=move |_| {
-                                        let u = hub_url.get();
+                                        let Ok(u) = client_endpoint(&hub_url.get()) else {
+                                            connect_ws.run(());
+                                            return;
+                                        };
                                         let s = secret.get();
                                         save_storage("notifigator_hub_url", &u);
                                         save_storage("notifigator_secret", &s);
@@ -904,11 +977,17 @@ fn ConnectorRow(
     let is_enabled = connector.enabled;
     let is_web_browser_connector = matches!(
         connector.platform,
-        Platform::Eitaa | Platform::Bale | Platform::X
+        Platform::Bale | Platform::X
     );
+    let auth_input_type = match &connector.auth {
+        ConnectorAuthState::AwaitingInput { prompt_kind: notifigator_core::AuthPromptKind::PhoneNumber, .. } => "tel",
+        ConnectorAuthState::AwaitingInput { .. } if connector.platform == Platform::Eitaa => "password",
+        _ => "text",
+    };
 
     let placeholder_txt = match connector.platform {
-        Platform::Eitaa | Platform::Bale => "Phone (+98912...) or SMS OTP Code...",
+        Platform::Eitaa => "Enter the requested sign-in detail",
+        Platform::Bale => "Phone (+98912...) or SMS OTP Code...",
         Platform::Gmail => "you@gmail.com:16_char_app_password",
         Platform::Telegram => "Telegram Bot / Relay Token...",
         _ => "Enter login credential / code...",
@@ -1039,7 +1118,7 @@ fn ConnectorRow(
 
                         <div class="flex items-center gap-1.5">
                             <input
-                                type="text"
+                                type=auth_input_type
                                 placeholder=placeholder_txt
                                 class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500"
                                 prop:value=move || secret_input.get()

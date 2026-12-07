@@ -193,11 +193,11 @@ async fn handle_node_ws(socket: WebSocket, state: HubState) {
                 }
                 let mut ack_ids = Vec::with_capacity(events.len());
                 for ev in events {
-                    ack_ids.push(ev.id);
-                    if let Ok(true) = state.db.insert_dedup(&ev) {
-                        let _ = state
-                            .client_tx
-                            .send(HubToClientMessage::NotificationUpserted { event: ev });
+                    if let Ok(inserted) = state.db.insert_dedup(&ev) {
+                        ack_ids.push(ev.id);
+                        if inserted {
+                            let _ = state.client_tx.send(HubToClientMessage::NotificationUpserted { event: ev });
+                        }
                     }
                 }
                 let _ = cmd_tx.send(HubToNodeMessage::AckBatch { event_ids: ack_ids });
@@ -282,10 +282,21 @@ async fn ws_client_upgrade(
 async fn handle_client_ws(socket: WebSocket, state: HubState) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<HubToClientMessage>();
-    let mut bcast_rx = state.client_tx.subscribe();
+    let (subscribe_tx, subscribe_rx) = tokio::sync::oneshot::channel();
+    let mut subscribe_tx = Some(subscribe_tx);
     let mut authenticated = false;
 
     let writer = tokio::spawn(async move {
+        let mut bcast_rx: tokio::sync::broadcast::Receiver<HubToClientMessage> = tokio::select! {
+            biased;
+            Ok(rx) = subscribe_rx => rx,
+            Some(msg) = direct_rx.recv() => {
+                if let Ok(txt) = serde_json::to_string(&msg) {
+                    let _ = ws_tx.send(Message::Text(txt)).await;
+                }
+                return;
+            }
+        };
         loop {
             let outbound = tokio::select! {
                 Some(msg) = direct_rx.recv() => msg,
@@ -323,6 +334,9 @@ async fn handle_client_ws(socket: WebSocket, state: HubState) {
                     break;
                 }
                 authenticated = true;
+                if let Some(tx) = subscribe_tx.take() {
+                    let _ = tx.send(state.client_tx.subscribe());
+                }
                 info!(client = %client_name, "Client connected to Hub");
 
                 let notifications = state.db.list_recent(250).unwrap_or_default();

@@ -1,3 +1,4 @@
+pub mod eitaa;
 pub mod gmail;
 pub mod obscura;
 pub mod pinchtab;

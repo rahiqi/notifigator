@@ -99,7 +99,10 @@ pub async fn run_agent_loop(cfg: NodeConfig, outbox: AgentOutbox) {
                 let client = http.clone();
                 tokio::spawn(run_telegram_connector(ctx, client));
             }
-            Platform::Eitaa | Platform::Bale | Platform::X => {
+            Platform::Eitaa => {
+                tokio::spawn(crate::connectors::eitaa::run_eitaa_connector(ctx, cfg.data_dir.clone()));
+            }
+            Platform::Bale | Platform::X => {
                 let client = http.clone();
                 let pt_url = cfg.pinchtab_url.clone();
                 let plat = platform.clone();
