@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::time::{sleep, Duration};
+use tokio::time::{sleep, timeout, Duration};
 use tokio_rustls::{rustls, TlsConnector};
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -121,34 +121,48 @@ async fn poll_imap_readonly_session(
 ) -> Result<(), String> {
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls_cfg = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let tls_cfg = rustls::ClientConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|e| format!("TLS configuration failed: {e}"))?
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_cfg));
 
-    let tcp = TcpStream::connect((host, port))
+    let deadline = Duration::from_secs(15);
+    let tcp = timeout(deadline, TcpStream::connect((host, port)))
         .await
+        .map_err(|_| format!("Connection to {host}:{port} timed out. Check outbound IMAP access."))?
         .map_err(|e| format!("TCP connect failed: {e}"))?;
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|e| format!("Invalid IMAP hostname: {e}"))?;
-    let tls = connector
-        .connect(server_name, tcp)
+    let tls = timeout(deadline, connector.connect(server_name, tcp))
         .await
+        .map_err(|_| format!("TLS handshake with {host}:{port} timed out"))?
         .map_err(|e| format!("TLS handshake failed: {e}"))?;
 
     let (reader, mut writer) = tokio::io::split(tls);
     let mut lines = BufReader::new(reader).lines();
 
     // Server greeting
-    let _ = lines.next_line().await.map_err(|e| e.to_string())?;
+    timeout(deadline, lines.next_line())
+        .await
+        .map_err(|_| format!("Timed out waiting for the IMAP greeting from {host}"))?
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "IMAP server disconnected before its greeting".to_string())?;
 
     // Authenticate
-    send_cmd(
-        &mut writer,
-        &format!("A01 LOGIN \"{}\" \"{}\"", escape_imap(user), escape_imap(pass)),
-    )
-    .await?;
-    read_until_tag(&mut lines, "A01").await?;
+    timeout(deadline, async {
+        send_cmd(
+            &mut writer,
+            &format!("A01 LOGIN \"{}\" \"{}\"", escape_imap(user), escape_imap(pass)),
+        )
+        .await?;
+        read_until_tag(&mut lines, "A01").await
+    })
+    .await
+    .map_err(|_| "Timed out waiting for Gmail login".to_string())??;
 
     ctx.set_auth_state(ConnectorAuthState::Authenticated {
         account_label: Some(user.to_string()),
