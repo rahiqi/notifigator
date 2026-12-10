@@ -14,6 +14,11 @@ export function is_tauri_env() {
   return typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
 }
 
+const messageDateTime = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+export function format_message_time(milliseconds) {
+  return messageDateTime.format(milliseconds);
+}
+
 export function client_endpoint(input) {
   const text = input.trim();
   if (!text) throw new Error("Enter the hub hostname or its WebSocket URL.");
@@ -88,6 +93,7 @@ export async function tauri_open_original_notif(nativeRef) {
 }
 "#)]
 extern "C" {
+    fn format_message_time(milliseconds: f64) -> String;
     #[wasm_bindgen(catch)]
     fn client_endpoint(input: &str) -> Result<String, JsValue>;
     fn is_tauri_env() -> bool;
@@ -770,6 +776,12 @@ fn NotificationCard(
     let origin_node = event.origin_node_id.clone();
     let detected_url = extract_first_url(&event.preview_lines);
     let sender_dir = detect_text_dir(&event.sender_name);
+    let timestamp = event.created_at_ms as f64;
+    let date = js_sys::Date::new(&JsValue::from_f64(timestamp));
+    let message_time = date.get_time().is_finite().then(|| {
+        let iso: String = date.to_iso_string().into();
+        view! { <time datetime=iso dir="auto" class="text-slate-400">{format_message_time(timestamp)}</time> }
+    });
 
     let priority_border = match event.priority {
         Priority::Urgent => "border-l-4 border-l-rose-500",
@@ -806,7 +818,8 @@ fn NotificationCard(
                     })}
                 </div>
 
-                <div class="flex items-center gap-2 text-[11px] text-slate-500">
+                <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    {message_time}
                     <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-400">
                         {format!("via {origin_node}")}
                     </span>
