@@ -89,8 +89,9 @@ const DRAIN_AND_CHECK_AUTH_JS: &str = concat!(r#"
   const bale = location.origin === 'https://web.bale.ai';
   const hasChatList = !!(
     document.querySelector('#folders-container, #column-left, .chatlist, [class*="ChatList"], [class*="chat-list"], [data-testid="AppTabBar_Notifications_Link"]')
-  ) || (bale && !!document.querySelector('[data-testid="dialog-tab"]') &&
-    !!document.querySelector("use[*|href='#bi-Contacts']"));
+  ) || (bale && (!!document.querySelector('[data-dialog-key] .dialog-item-content') ||
+    (!!document.querySelector('[data-testid="dialog-tab"]') &&
+     !!document.querySelector("use[*|href='#bi-Contacts']"))));
 
   const looksLikeOtp = /کد تایید|کد فعال|verification code|enter.*code|کد ارسال|کد پیامک/i.test(bodyText);
   const looksLikePhone = /شماره تلفن|شماره موبایل|mobile number|phone number|ورود با شماره|sign in|submit and continue/i.test(bodyText);

@@ -1,10 +1,9 @@
 // Bale exposes the latest message and unread count in the chat list even
 // when browser notifications have not been enabled. Never open a dialog.
 function collectBalePreviews(nativeItems) {
-  const enable = document.querySelector('[data-testid="enable-notification-button"]');
   const first = document.querySelector('[data-dialog-key] .dialog-item-content');
   const scroller = first?.closest('[data-testid="virtuoso-scroller"]');
-  if (!enable?.getClientRects().length || !scroller || scroller.scrollTop > 1) {
+  if (!scroller || scroller.scrollTop > 1) {
     delete window.__notifigatorBaleList;
     return [];
   }
@@ -12,9 +11,11 @@ function collectBalePreviews(nativeItems) {
   const rows = new Map();
   for (const row of scroller.querySelectorAll('[data-dialog-key]')) {
     const content = row.querySelector('.dialog-item-content');
-    const preview = content?.querySelector('[title] [dir]');
+    const preview = content?.querySelector('[title] [dir]') || content?.querySelector('[title][dir]');
     const line = preview?.closest('[title]');
-    const badge = line?.lastElementChild;
+    const lastChild = line?.lastElementChild;
+    const badge = lastChild && !lastChild.contains(preview) && !preview.contains(lastChild)
+      ? lastChild : line?.nextElementSibling;
     const digits = badge && !badge.contains(preview)
       ? badge.textContent.trim().replace(/[۰-۹]/g, c => String(c.charCodeAt(0) - 0x6f0))
           .replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 0x660))
