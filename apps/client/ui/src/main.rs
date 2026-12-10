@@ -164,6 +164,9 @@ fn App() -> impl IntoView {
     let (secret, set_secret) = signal(load_storage("notifigator_secret", "dev-cluster-secret"));
     let (connected, set_connected) = signal(false);
     let (connection_error, set_connection_error) = signal::<Option<String>>(None);
+    let (progress, set_progress) = signal::<Option<&'static str>>(None);
+    let address_input = NodeRef::<leptos::html::Input>::new();
+    let secret_input = NodeRef::<leptos::html::Input>::new();
     let (toast, set_toast) = signal::<Option<(bool, String)>>(None);
 
     let (notifications, set_notifications) = signal::<Vec<NotificationEvent>>(Vec::new());
@@ -200,6 +203,7 @@ fn App() -> impl IntoView {
 
         ws_handle.set_value(None);
         set_connected.set(false);
+        set_progress.set(None);
         set_connection_error.set(None);
         let url = match client_endpoint(&hub_url.get_untracked()) {
             Ok(url) => url,
@@ -225,7 +229,9 @@ fn App() -> impl IntoView {
             }
         };
 
+        set_progress.set(Some("Connecting to hub…"));
         let on_open = Closure::<dyn FnMut()>::new(move || {
+            set_progress.set(Some("Waiting for hub sign-in…"));
             send_msg.run(ClientToHubMessage::Authenticate {
                 client_name: "notifigator-leptos-client".into(),
                 cluster_secret: sec.clone(),
@@ -239,6 +245,10 @@ fn App() -> impl IntoView {
                 return;
             };
             let Ok(parsed) = serde_json::from_str::<HubToClientMessage>(&txt) else {
+                if progress.get_untracked().is_some() {
+                    set_progress.set(None);
+                    set_connection_error.set(Some("The hub replied with an unreadable message. Check the hub and client versions.".into()));
+                }
                 return;
             };
             match parsed {
@@ -247,6 +257,7 @@ fn App() -> impl IntoView {
                     nodes: node_list,
                 } => {
                     set_connected.set(true);
+                    set_progress.set(None);
                     set_connection_error.set(None);
                     set_notifications.set(list);
                     set_nodes.set(node_list);
@@ -291,6 +302,7 @@ fn App() -> impl IntoView {
                     success, message, ..
                 } => {
                     if !success && message.contains("Authentication failed") {
+                        set_progress.set(None);
                         set_connected.set(false);
                         set_connection_error.set(Some(message.clone()));
                         set_active_tab.set(ViewTab::Settings);
@@ -305,6 +317,7 @@ fn App() -> impl IntoView {
         let failure = format!("Could not connect to {url}. {hint}");
         let generic_failure = failure.clone();
         let on_error = Closure::<dyn FnMut()>::new(move || {
+            set_progress.set(None);
             if connection_error.get_untracked().is_none() {
                 set_connection_error.set(Some(generic_failure.clone()));
             }
@@ -312,7 +325,9 @@ fn App() -> impl IntoView {
         ws.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         on_error.forget();
 
+        let url_for_timeout = url.clone();
         let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |event: CloseEvent| {
+            set_progress.set(None);
             let established = connected.get_untracked();
             set_connected.set(false);
             if connection_error.get_untracked().as_ref().is_some_and(|msg| msg != &failure) {
@@ -326,7 +341,21 @@ fn App() -> impl IntoView {
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         on_close.forget();
 
-        ws_handle.set_value(Some(ws));
+        ws_handle.set_value(Some(ws.clone()));
+        set_timeout(move || {
+            if !ws_handle.with_value(|active| active.as_ref() == Some(&ws))
+                || progress.get_untracked().is_none() {
+                return;
+            }
+            let message = if ws.ready_state() == WebSocket::OPEN {
+                "The socket opened, but the hub did not confirm sign-in within 20 seconds."
+            } else {
+                "The phone could not open the WebSocket within 20 seconds."
+            };
+            set_progress.set(None);
+            set_connection_error.set(Some(format!("{message} Endpoint: {url_for_timeout}")));
+            let _ = ws.close();
+        }, std::time::Duration::from_secs(20));
     });
 
     Effect::new(move |_| {
@@ -426,7 +455,7 @@ fn App() -> impl IntoView {
                                 "w-2 h-2 rounded-full bg-rose-500"
                             }
                         }></span>
-                        {move || if connected.get() { "Hub Connected" } else { "Disconnected (Retry)" }}
+                        {move || progress.get().unwrap_or(if connected.get() { "Hub Connected" } else { "Disconnected (Retry)" })}
                     </button>
                 </div>
             </header>
@@ -577,14 +606,31 @@ fn App() -> impl IntoView {
                     }
                     ViewTab::Settings => view! {
                         <div class="flex flex-col gap-4 max-w-xl">
-                            <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
+                            <form class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-4"
+                                on:submit=move |event| {
+                                    event.prevent_default();
+                                    let (Some(address), Some(password)) = (address_input.get(), secret_input.get()) else { return };
+                                    set_hub_url.set(address.value());
+                                    let s = password.value();
+                                    set_secret.set(s.clone());
+                                    connect_ws.run(());
+                                    if let Ok(u) = client_endpoint(&address.value()) {
+                                        address.set_value(&u);
+                                        save_storage("notifigator_hub_url", &u);
+                                        save_storage("notifigator_secret", &s);
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            let _ = tauri_configure_bg_sync(&u, &s).await;
+                                        });
+                                    }
+                                }>
                                 <h2 class="font-semibold text-sm text-slate-200">"Master Hub Connection"</h2>
                                 <label class="flex flex-col gap-1 text-xs text-slate-400">
                                     "Hub hostname or WebSocket URL"
                                     <input
-                                        type="text"
+                                        type="text" inputmode="url" autocapitalize="none" spellcheck="false"
+                                        node_ref=address_input
                                         class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-sm"
-                                        prop:value=move || hub_url.get()
+                                        prop:value=hub_url.get_untracked()
                                         on:input=move |e| set_hub_url.set(event_target_value(&e))
                                     />
                                 </label>
@@ -592,30 +638,23 @@ fn App() -> impl IntoView {
                                     "Cluster Secret"
                                     <input
                                         type="password"
+                                        node_ref=secret_input
                                         class="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-100 text-sm"
-                                        prop:value=move || secret.get()
+                                        prop:value=secret.get_untracked()
                                         on:input=move |e| set_secret.set(event_target_value(&e))
                                     />
                                 </label>
                                 <button
                                     class="self-start px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
-                                    on:click=move |_| {
-                                        let Ok(u) = client_endpoint(&hub_url.get()) else {
-                                            connect_ws.run(());
-                                            return;
-                                        };
-                                        let s = secret.get();
-                                        save_storage("notifigator_hub_url", &u);
-                                        save_storage("notifigator_secret", &s);
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            let _ = tauri_configure_bg_sync(&u, &s).await;
-                                        });
-                                        connect_ws.run(());
-                                    }
+                                    type="submit"
                                 >
                                     "Save & Reconnect"
                                 </button>
-                            </div>
+                                <p role="status" class="text-xs text-slate-300 break-words">{move || {
+                                    connection_error.get().unwrap_or_else(|| progress.get()
+                                        .unwrap_or(if connected.get() { "Hub Connected" } else { "Disconnected" }).into())
+                                }}</p>
+                            </form>
 
                             {is_tauri_env().then(|| view! {
                                 <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-3">
