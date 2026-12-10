@@ -3,9 +3,10 @@
 [default]
 description = "Default permissions for Android Notification Listener plugin"
 permissions = [
-    "allow-check-permission",
-    "allow-request-permission",
-    "allow-configure-background-sync",
-    "allow-open-original-notification",
-    "allow-reply-to-notification",
+    "allow-checkPermission",
+    "allow-requestPermission",
+    "allow-configureBackgroundSync",
+    "allow-getDebugStatus",
+    "allow-openOriginalNotification",
+    "allow-replyToNotification",
 ]

@@ -31,7 +31,7 @@ export function client_endpoint(input) {
 export async function tauri_check_notif_permission() {
   if (!is_tauri_env()) return false;
   try {
-    const res = await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|check_permission', {});
+    const res = await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|checkPermission', {});
     return !!(res && res.granted);
   } catch (_) {
     return false;
@@ -41,7 +41,7 @@ export async function tauri_check_notif_permission() {
 export async function tauri_request_notif_permission() {
   if (!is_tauri_env()) return;
   try {
-    await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|request_permission', {});
+    await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|requestPermission', {});
   } catch (_) {}
 }
 
@@ -53,7 +53,7 @@ export async function tauri_configure_bg_sync(clientWsUrl, clusterSecret) {
       .replace(/^wss:/, 'https:')
       .replace(/^ws:/, 'http:')
       .replace(/\/ws\/client\/?$/, '');
-    await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|configure_background_sync', {
+    await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|configureBackgroundSync', {
       hubHttpUrl,
       hubNodeWsUrl,
       clusterSecret,
@@ -65,10 +65,20 @@ export async function tauri_configure_bg_sync(clientWsUrl, clusterSecret) {
   }
 }
 
+export async function tauri_get_debug_status() {
+  if (!is_tauri_env()) return "";
+  try {
+    const res = await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|getDebugStatus', {});
+    return JSON.stringify(res || {});
+  } catch (err) {
+    return JSON.stringify({ error: String(err) });
+  }
+}
+
 export async function tauri_open_original_notif(nativeRef) {
   if (!is_tauri_env() || !nativeRef) return false;
   try {
-    const res = await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|open_original_notification', {
+    const res = await window.__TAURI_INTERNALS__.invoke('plugin:android-notif|openOriginalNotification', {
       nativeRef
     });
     return !!(res && res.opened);
@@ -81,9 +91,9 @@ extern "C" {
     #[wasm_bindgen(catch)]
     fn client_endpoint(input: &str) -> Result<String, JsValue>;
     fn is_tauri_env() -> bool;
-    async fn tauri_check_notif_permission() -> JsValue;
     async fn tauri_request_notif_permission() -> JsValue;
     async fn tauri_configure_bg_sync(client_ws_url: &str, cluster_secret: &str) -> JsValue;
+    async fn tauri_get_debug_status() -> JsValue;
     async fn tauri_open_original_notif(native_ref: &str) -> JsValue;
 }
 
@@ -168,6 +178,7 @@ fn App() -> impl IntoView {
     let address_input = NodeRef::<leptos::html::Input>::new();
     let secret_input = NodeRef::<leptos::html::Input>::new();
     let (toast, set_toast) = signal::<Option<(bool, String)>>(None);
+    let (android_diag, set_android_diag) = signal::<Option<String>>(None);
 
     let (notifications, set_notifications) = signal::<Vec<NotificationEvent>>(Vec::new());
     let (nodes, set_nodes) = signal::<Vec<NodeInfo>>(Vec::new());
@@ -660,7 +671,7 @@ fn App() -> impl IntoView {
                                 <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-col gap-3">
                                     <h2 class="font-semibold text-sm text-slate-200">"Android Background Collector"</h2>
                                     <p class="text-xs text-slate-400">
-                                        "On Android, grant Notification Access once so Notifigator can silently capture SMS, WhatsApp, and local app alerts in the background and execute Quick Replies."
+                                        "On Android, grant Notification Access once so Notifigator silently captures WhatsApp, SMS, and missed calls in the background and executes Quick Replies."
                                     </p>
                                     <div class="flex flex-wrap items-center gap-2">
                                         <button
@@ -676,23 +687,44 @@ fn App() -> impl IntoView {
                                         <button
                                             class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition"
                                             on:click=move |_| {
+                                                let u = hub_url.get_untracked();
+                                                let s = secret.get_untracked();
                                                 wasm_bindgen_futures::spawn_local(async move {
-                                                    let res = tauri_check_notif_permission().await;
-                                                    let granted = res.as_bool().unwrap_or(false);
-                                                    set_toast.set(Some((
-                                                        granted,
-                                                        if granted {
-                                                            "Android Notification Listener permission is ACTIVE.".into()
-                                                        } else {
-                                                            "Notification Listener permission is NOT enabled yet.".into()
-                                                        },
-                                                    )));
+                                                    if let Ok(ep) = client_endpoint(&u) {
+                                                        let _ = tauri_configure_bg_sync(&ep, &s).await;
+                                                    }
+                                                    let raw = tauri_get_debug_status().await.as_string().unwrap_or_default();
+                                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                                        let perm = v.get("permissionGranted").and_then(|x| x.as_bool()).unwrap_or(false);
+                                                        let svc = v.get("serviceRunning").and_then(|x| x.as_bool()).unwrap_or(false);
+                                                        let ws = v.get("wsConnected").and_then(|x| x.as_bool()).unwrap_or(false);
+                                                        let cnt = v.get("capturedCount").and_then(|x| x.as_u64()).unwrap_or(0);
+                                                        let saved_ws = v.get("savedHubWsUrl").and_then(|x| x.as_str()).unwrap_or("(empty)");
+                                                        let logs = v.get("recentLogs").and_then(|x| x.as_str()).unwrap_or("");
+                                                        let summary = format!(
+                                                            "Permission: {}\nService Bound: {}\nHub WS Connected: {}\nCaptured Count: {}\nSaved Hub WS: {}\n\n--- Recent Capture Logs ---\n{}",
+                                                            if perm { "GRANTED" } else { "NOT GRANTED" },
+                                                            if svc { "RUNNING" } else { "NOT RUNNING" },
+                                                            if ws { "ONLINE" } else { "OFFLINE" },
+                                                            cnt,
+                                                            if saved_ws.is_empty() { "(not set — click Save & Reconnect)" } else { saved_ws },
+                                                            logs
+                                                        );
+                                                        set_android_diag.set(Some(summary));
+                                                    } else {
+                                                        set_android_diag.set(Some(format!("Diagnostics unavailable: {raw}")));
+                                                    }
                                                 });
                                             }
                                         >
-                                            "Check Status"
+                                            "Refresh Collector Diagnostics"
                                         </button>
                                     </div>
+                                    {move || android_diag.get().map(|txt| view! {
+                                        <pre class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-[11px] text-slate-300 whitespace-pre-wrap overflow-x-auto leading-relaxed">
+                                            {txt}
+                                        </pre>
+                                    })}
                                 </div>
                             })}
                         </div>

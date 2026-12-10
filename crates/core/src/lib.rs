@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub enum Platform {
     Telegram,
     Gmail,
+    #[serde(rename = "whatsapp", alias = "whats_app")]
     WhatsApp,
     Eitaa,
     Bale,
@@ -410,5 +411,14 @@ mod tests {
         assert_eq!(detect_text_dir("سلام، جلسه ساعت ۵ برگزار می‌شود"), "rtl");
         assert_eq!(detect_text_dir("123 سلام"), "rtl");
         assert_eq!(detect_text_dir("Urgent: server CPU high"), "ltr");
+    }
+
+    #[test]
+    fn whatsapp_deserializes_both_whatsapp_and_legacy_whats_app() {
+        let p1: Platform = serde_json::from_str(r#"{"kind":"whatsapp"}"#).unwrap();
+        let p2: Platform = serde_json::from_str(r#"{"kind":"whats_app"}"#).unwrap();
+        assert_eq!(p1, Platform::WhatsApp);
+        assert_eq!(p2, Platform::WhatsApp);
+        assert_eq!(serde_json::to_string(&Platform::WhatsApp).unwrap(), r#"{"kind":"whatsapp"}"#);
     }
 }

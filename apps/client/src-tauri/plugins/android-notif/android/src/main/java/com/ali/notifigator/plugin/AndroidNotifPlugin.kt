@@ -65,8 +65,27 @@ class AndroidNotifPlugin(private val activity: Activity) : Plugin(activity) {
             .putString("node_id", args.nodeId)
             .apply()
 
+        NotifListenerService.recordLog("Config saved -> ${args.hubNodeWsUrl}")
         NotifListenerService.instance?.reconnectHub()
         invoke.resolve(JSObject().put("saved", true))
+    }
+
+    @Command
+    fun getDebugStatus(invoke: Invoke) {
+        val granted = NotificationManagerCompat
+            .getEnabledListenerPackages(activity)
+            .contains(activity.packageName)
+        val prefs = activity.getSharedPreferences(NotifListenerService.PREFS_NAME, Context.MODE_PRIVATE)
+        val res = JSObject().apply {
+            put("permissionGranted", granted)
+            put("serviceRunning", NotifListenerService.instance != null)
+            put("wsConnected", NotifListenerService.wsConnected)
+            put("savedHubWsUrl", prefs.getString("hub_node_ws_url", "") ?: "")
+            put("savedHubHttpUrl", prefs.getString("hub_http_url", "") ?: "")
+            put("capturedCount", NotifListenerService.capturedCount)
+            put("recentLogs", NotifListenerService.getRecentLogsText())
+        }
+        invoke.resolve(res)
     }
 
     @Command

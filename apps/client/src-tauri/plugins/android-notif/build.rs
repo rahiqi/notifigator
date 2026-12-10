@@ -1,9 +1,10 @@
 const COMMANDS: &[&str] = &[
-    "check_permission",
-    "request_permission",
-    "configure_background_sync",
-    "open_original_notification",
-    "reply_to_notification",
+    "checkPermission",
+    "requestPermission",
+    "configureBackgroundSync",
+    "getDebugStatus",
+    "openOriginalNotification",
+    "replyToNotification",
 ];
 
 fn main() {
